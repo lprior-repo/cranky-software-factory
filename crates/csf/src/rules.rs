@@ -54,7 +54,7 @@ const SHORTCUTS: [(&str, &[&str]); 5] = [
             "assumption [",
         ],
     ),
-    ("tla", &["ASSUME", "AXIOM", "OMITTED"]),
+    ("tla", &["AXIOM", "OMITTED"]),
     ("cfg", &["CONSTRAINT", "VIEW", "SYMMETRY"]),
     ("toml", &["cap-lints"]),
 ];
@@ -304,7 +304,7 @@ mod tests {
             ("flux/src/lib.rs", "#[flux_rs::trusted]"),
             ("core/tests/a.rs", "#[ignore]"),
             ("veil/Model.lean", "theorem t : False := by sorry"),
-            ("tla/Spec.tla", "ASSUME Total = 0"),
+            ("tla/Spec.tla", "AXIOM Total = 0"),
             ("tla/Spec.cfg", "CONSTRAINT Small"),
         ] {
             assert!(

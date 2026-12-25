@@ -23,6 +23,7 @@ const USAGE: &str = "usage: csf <command> <slice> [gate...]
   repo spec|freeze|verify|certify ID
                           the same for a change to an existing repository,
                           compared with the commit in CSF_BASE
+  repo gate ID NAME...    run the named gates on that change
 
 SLICE names a directory below ./slices. Logs go to .csf/logs/SLICE/.";
 
@@ -111,6 +112,16 @@ fn dispatch(args: &[&str]) -> Result<(), String> {
             let chosen: Vec<&Gate<Slice>> =
                 [&LOCKED].into_iter().chain(&GATES).chain([&FUZZ]).collect();
             run(name, &slice(name)?, &chosen)
+        }
+        ["repo", "gate", id, wanted @ ..] => {
+            let find = |name: &&str| {
+                repo::GATES
+                    .iter()
+                    .find(|g| g.name == *name)
+                    .ok_or_else(|| format!("unknown gate `{name}`"))
+            };
+            let chosen = wanted.iter().map(find).collect::<Result<Vec<_>, _>>()?;
+            run(id, &Change::open(id)?, &chosen)
         }
         ["repo", action, id] => repository(action, id),
         _ => Err(USAGE.to_owned()),
