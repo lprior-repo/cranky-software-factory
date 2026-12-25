@@ -31,7 +31,10 @@ impl Tool<'_> {
         fs::create_dir_all(self.logs).map_err(|e| e.to_string())?;
         let log = self.logs.join(format!("{}.log", self.log));
         let file = File::options()
-            .create(true).truncate(true).read(true).write(true)
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
             .open(&log)
             .map_err(|e| e.to_string())?;
         let twin = file.try_clone().map_err(|e| e.to_string())?;
@@ -60,7 +63,11 @@ impl Tool<'_> {
         match status.code() {
             Some(124 | 137) => Err(format!("`{name}` hit its {}s limit", self.limit.as_secs())),
             Some(126 | 127) => Err(format!("`{name}` is not installed")),
-            _ => Ok(Output { ok: status.success(), text: read(file)?, log }),
+            _ => Ok(Output {
+                ok: status.success(),
+                text: read(file)?,
+                log,
+            }),
         }
     }
 }

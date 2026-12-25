@@ -1,7 +1,8 @@
 //! One function per gate. Every gate fails unless its tool proves it did work.
 
 use crate::{
-    lock, parse,
+    lock::{self, Lock},
+    parse,
     parse::Verdict,
     proc::{Output, Tool},
     rules::{self, Source},
@@ -12,9 +13,9 @@ use std::{
     time::Duration,
 };
 
-const MINUTE: u64 = 60;
+pub const MINUTE: u64 = 60;
 /// Proof tools share one machine-wide queue, so their limits include waiting.
-const PROOF_LIMIT: u64 = 90 * MINUTE;
+pub const PROOF_LIMIT: u64 = 90 * MINUTE;
 const SIM_SEEDS: &str = "2000";
 const FUZZ_SECONDS: &str = "-max_total_time=60";
 const CANARIES: [&str; 3] = ["no-dedupe", "reply-before-sync", "skip-checksum"];
@@ -25,40 +26,114 @@ pub struct Slice {
     pub dir: PathBuf,
 }
 
-pub struct Gate {
+/// One check of a subject `T`: a standalone slice, or a change to an existing repo.
+pub struct Gate<T> {
     pub name: &'static str,
     pub proves: &'static str,
-    pub run: fn(&Slice) -> Verdict,
+    pub run: fn(&T) -> Verdict,
 }
 
+const FROZEN: [&str; 6] = [
+    "slice.md",
+    "tla/Spec.tla",
+    "tla/Spec.cfg",
+    "tla/Export.tla",
+    "tla/Export.cfg",
+    "veil/Model.lean",
+];
+
 /// Cheapest first, so an agent hears about simple mistakes before slow proofs start.
-pub const GATES: [Gate; 14] = [
-    Gate { name: "trace", proves: "every requirement reaches a model and a Rust check", run: trace },
-    Gate { name: "shortcuts", proves: "no proof is assumed, admitted, trusted or ignored", run: shortcuts },
-    Gate { name: "pure", proves: "the core has no I/O, clock, randomness or dependencies", run: pure },
-    Gate { name: "lint", proves: "rustfmt and clippy are clean, warnings denied", run: lint },
-    Gate { name: "test", proves: "unit and behaviour tests pass, none ignored", run: test },
-    Gate { name: "dst", proves: "deterministic simulation survives faults and catches planted bugs", run: dst },
-    Gate { name: "twin", proves: "a real server matches its twin through SIGKILL and retries", run: twin },
-    Gate { name: "veil", proves: "the invariants hold for unbounded state", run: veil },
-    Gate { name: "tla", proves: "TLC finds no error and takes every action", run: tla },
-    Gate { name: "conform", proves: "compiled Rust equals the TLA+ model on every reachable step", run: conform },
-    Gate { name: "flux", proves: "refinement types hold on the production guards", run: flux },
-    Gate { name: "verus", proves: "Rust equals its specification for all inputs", run: verus },
-    Gate { name: "kani", proves: "compiled code meets every harness, covers reachable", run: kani },
-    Gate { name: "mutants", proves: "the tests notice every mutation of the core", run: mutants },
+pub const GATES: [Gate<Slice>; 14] = [
+    Gate {
+        name: "trace",
+        proves: "every requirement reaches a model and a Rust check",
+        run: trace,
+    },
+    Gate {
+        name: "shortcuts",
+        proves: "no proof is assumed, admitted, trusted or ignored",
+        run: shortcuts,
+    },
+    Gate {
+        name: "pure",
+        proves: "the core has no I/O, clock, dependencies or silenced lints",
+        run: pure,
+    },
+    Gate {
+        name: "lint",
+        proves: "rustfmt and clippy are clean, warnings denied",
+        run: lint,
+    },
+    Gate {
+        name: "test",
+        proves: "unit and behaviour tests pass, none ignored",
+        run: test,
+    },
+    Gate {
+        name: "dst",
+        proves: "deterministic simulation survives faults and catches planted bugs",
+        run: dst,
+    },
+    Gate {
+        name: "twin",
+        proves: "a real server matches its twin through SIGKILL and retries",
+        run: twin,
+    },
+    Gate {
+        name: "veil",
+        proves: "the invariants hold for unbounded state",
+        run: veil,
+    },
+    Gate {
+        name: "tla",
+        proves: "TLC finds no error and takes every action",
+        run: tla,
+    },
+    Gate {
+        name: "conform",
+        proves: "compiled Rust equals the TLA+ model on every reachable step",
+        run: conform,
+    },
+    Gate {
+        name: "flux",
+        proves: "refinement types hold on the production guards",
+        run: flux,
+    },
+    Gate {
+        name: "verus",
+        proves: "Rust equals its specification for all inputs",
+        run: verus,
+    },
+    Gate {
+        name: "kani",
+        proves: "compiled code meets every harness, covers reachable",
+        run: kani,
+    },
+    Gate {
+        name: "mutants",
+        proves: "the tests notice every mutation of the core",
+        run: mutants,
+    },
 ];
 
 /// Fuzzing is timed, so it runs apart from the exact gates.
-pub const FUZZ: Gate =
-    Gate { name: "fuzz", proves: "coverage-guided fuzzing finds no crash", run: fuzz };
+pub const FUZZ: Gate<Slice> = Gate {
+    name: "fuzz",
+    proves: "coverage-guided fuzzing finds no crash",
+    run: fuzz,
+};
 
 /// Gates that judge the specification before any Rust exists.
 pub const SPEC: [&str; 2] = ["veil", "tla"];
 
 impl Slice {
     fn tool<'a>(&'a self, logs: &'a Path, log: &'a str, cwd: &'a Path, limit: u64) -> Tool<'a> {
-        Tool { logs, log, cwd, limit: Duration::from_secs(limit) }
+        Tool {
+            logs,
+            log,
+            cwd,
+            limit: Duration::from_secs(limit),
+        }
     }
 
     fn logs(&self) -> PathBuf {
@@ -86,9 +161,15 @@ impl Slice {
     /// Build the slice's binary once and return its path.
     fn binary(&self) -> Result<String, String> {
         let app = self.package("app");
-        let built = self.exec("build", &self.root, 30 * MINUTE, &["cargo", "build", "-q", "-p", &app])?;
+        let built = self.exec(
+            "build",
+            &self.root,
+            30 * MINUTE,
+            &["cargo", "build", "-q", "-p", &app],
+        )?;
         succeeded(&built, "cargo build")?;
-        let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| self.root.join("target"), PathBuf::from);
+        let target =
+            env::var_os("CARGO_TARGET_DIR").map_or_else(|| self.root.join("target"), PathBuf::from);
         let path = target.join("debug").join(&self.name);
         path.is_file()
             .then(|| path.to_string_lossy().into_owned())
@@ -96,83 +177,162 @@ impl Slice {
     }
 }
 
-fn walk(dir: &Path, found: &mut Vec<Source>) -> Result<(), String> {
+pub fn walk(dir: &Path, found: &mut Vec<Source>) -> Result<(), String> {
     for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
         let path = entry.map_err(|e| e.to_string())?.path();
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         if path.is_dir() {
             if !["target", "states", "corpus", "artifacts"].contains(&name.as_str()) {
                 walk(&path, found)?;
             }
         } else if let Ok(text) = fs::read_to_string(&path) {
-            found.push(Source { path: path.to_string_lossy().into_owned(), text });
+            found.push(Source {
+                path: path.to_string_lossy().into_owned(),
+                text,
+            });
         }
     }
     Ok(())
 }
 
-fn succeeded(output: &Output, what: &str) -> Result<(), String> {
-    output.ok.then_some(()).ok_or_else(|| format!("{what} failed, see {}", output.log.display()))
+pub fn succeeded(output: &Output, what: &str) -> Result<(), String> {
+    output
+        .ok
+        .then_some(())
+        .ok_or_else(|| format!("{what} failed, see {}", output.log.display()))
 }
 
 /// Combine the exit status with the evidence in the text. Both must be good.
-fn judge(output: &Output, what: &str, verdict: Verdict) -> Verdict {
+pub fn judge(output: &Output, what: &str, verdict: Verdict) -> Verdict {
     let verdict = verdict.map_err(|why| format!("{why}, see {}", output.log.display()));
     verdict.and_then(|proof| succeeded(output, what).map(|()| proof))
 }
 
-fn none(problems: Vec<String>, ok: &str) -> Verdict {
-    if problems.is_empty() { Ok(ok.to_owned()) } else { Err(problems.join("\n     ")) }
+pub fn none(problems: Vec<String>, ok: &str) -> Verdict {
+    if problems.is_empty() {
+        Ok(ok.to_owned())
+    } else {
+        Err(problems.join("\n     "))
+    }
 }
 
-fn text_of(sources: &[Source]) -> String {
-    sources.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("\n")
+pub fn text_of(sources: &[Source]) -> String {
+    sources
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn trace(s: &Slice) -> Verdict {
     let wanted = rules::requirements(&s.read("slice.md")?)?;
-    let model = [s.sources("tla")?, s.sources("veil")?].map(|v| text_of(&v)).join("\n");
-    let checks = [s.sources("core")?, s.sources("app")?].map(|v| text_of(&v)).join("\n");
-    none(rules::untraced(&wanted, &model, &checks), &format!("{} requirements traced", wanted.len()))
+    let model = [s.sources("tla")?, s.sources("veil")?]
+        .map(|v| text_of(&v))
+        .join("\n");
+    let checks = [s.sources("core")?, s.sources("app")?]
+        .map(|v| text_of(&v))
+        .join("\n");
+    none(
+        rules::untraced(&wanted, &model, &checks),
+        &format!("{} requirements traced", wanted.len()),
+    )
 }
 
 fn shortcuts(s: &Slice) -> Verdict {
     let sources = s.sources("")?;
-    none(rules::shortcuts(&sources), &format!("{} files clean", sources.len()))
+    none(
+        rules::shortcuts(&sources),
+        &format!("{} files clean", sources.len()),
+    )
 }
 
 fn pure(s: &Slice) -> Verdict {
-    let mut problems = rules::impurities(&s.sources("core/src")?);
-    problems.extend(rules::core_dependencies(&s.read("core/Cargo.toml")?));
+    let core = s.sources("core/src")?;
+    let manifest = s.read("core/Cargo.toml")?;
+    let mut problems = rules::impurities(&core);
+    problems.extend(rules::core_dependencies(&manifest));
+    problems.extend(rules::silenced_lints(&core));
+    problems.extend(rules::loosened(&manifest, &s.sources("")?));
     none(problems, "core is pure")
 }
 
 fn lint(s: &Slice) -> Verdict {
-    let format = s.exec("fmt", &s.root, 5 * MINUTE, &["cargo", "fmt", "--all", "--check"])?;
+    let format = s.exec(
+        "fmt",
+        &s.root,
+        5 * MINUTE,
+        &["cargo", "fmt", "--all", "--check"],
+    )?;
     succeeded(&format, "cargo fmt --check")?;
-    let argv = ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"];
+    let argv = [
+        "cargo",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ];
     let clippy = s.exec("clippy", &s.root, 30 * MINUTE, &argv)?;
     succeeded(&clippy, "clippy").map(|()| "rustfmt and clippy clean".to_owned())
 }
 
 fn test(s: &Slice) -> Verdict {
-    let out = s.exec("test", &s.root, 30 * MINUTE, &["cargo", "test", "-p", &s.package("core"), "-p", &s.package("app")])?;
+    let out = s.exec(
+        "test",
+        &s.root,
+        30 * MINUTE,
+        &[
+            "cargo",
+            "test",
+            "-p",
+            &s.package("core"),
+            "-p",
+            &s.package("app"),
+        ],
+    )?;
     judge(&out, "cargo test", parse::tests(&out.text))
 }
 
 fn dst(s: &Slice) -> Verdict {
     let binary = s.binary()?;
-    let sim = |log: &str| s.exec(log, &s.root, 15 * MINUTE, &[&binary, "sim", "--seeds", SIM_SEEDS]);
+    let sim = |log: &str| {
+        s.exec(
+            log,
+            &s.root,
+            15 * MINUTE,
+            &[&binary, "sim", "--seeds", SIM_SEEDS],
+        )
+    };
     let (first, second) = (sim("dst")?, sim("dst-again")?);
     succeeded(&first, "simulation")?;
     if first.text != second.text {
         return Err("the same seeds gave different traces".to_owned());
     }
-    let faults = ["commits", "dropped", "duplicated", "reordered", "crashes", "torn", "corrupted", "failed_syncs", "retries"];
+    let faults = [
+        "commits",
+        "dropped",
+        "duplicated",
+        "reordered",
+        "crashes",
+        "torn",
+        "corrupted",
+        "failed_syncs",
+        "retries",
+    ];
     let proof = parse::counters(&first.text, &faults)?;
     for canary in CANARIES {
         let log = format!("dst-{canary}");
-        let out = s.exec(&log, &s.root, 15 * MINUTE, &[&binary, "sim", "--seeds", SIM_SEEDS, "--canary", canary])?;
+        let out = s.exec(
+            &log,
+            &s.root,
+            15 * MINUTE,
+            &[&binary, "sim", "--seeds", SIM_SEEDS, "--canary", canary],
+        )?;
         if out.ok || !out.text.contains(" failed: ") {
             return Err(format!("the simulator missed the planted bug `{canary}`"));
         }
@@ -184,32 +344,71 @@ fn twin(s: &Slice) -> Verdict {
     let binary = s.binary()?;
     let dir = env::temp_dir().join(format!("csf-twin-{}", std::process::id()));
     let path = dir.to_string_lossy().into_owned();
-    let out = s.exec("twin", &s.root, 10 * MINUTE, &[&binary, "twin", "--dir", &path, "--seed", "7"])?;
-    judge(&out, "twin", parse::counters(&out.text, &["lockstep", "concurrent", "kills", "duplicates", "hangups"]))
+    let out = s.exec(
+        "twin",
+        &s.root,
+        10 * MINUTE,
+        &[&binary, "twin", "--dir", &path, "--seed", "7"],
+    )?;
+    judge(
+        &out,
+        "twin",
+        parse::counters(
+            &out.text,
+            &["lockstep", "concurrent", "kills", "duplicates", "hangups"],
+        ),
+    )
 }
 
 fn veil(s: &Slice) -> Verdict {
-    let home = env::var("VEIL_HOME").or_else(|_| env::var("HOME").map(|h| format!("{h}/.local/share/veil")));
-    let home = PathBuf::from(home.map_err(|e| e.to_string())?);
-    let model = absolute(&s.dir.join("veil/Model.lean"))?;
     let text = s.read("veil/Model.lean")?;
-    if !text.contains("set_option veil.smt.trust false") || !text.contains("#check_invariants") {
-        return Err("Model.lean must set veil.smt.trust to false and run #check_invariants".to_owned());
-    }
+    let model = absolute(&s.dir.join("veil/Model.lean"))?;
+    let home = veil_home(&text)?;
     let out = s.exec("veil", &home, 20 * MINUTE, &["lake", "lean", &model])?;
     judge(&out, "veil", parse::veil(&out.text))
 }
 
-fn absolute(path: &Path) -> Result<String, String> {
-    fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).map_err(|e| format!("{}: {e}", path.display()))
+/// Where Veil is installed, once the model asks for kernel-checked proofs.
+pub fn veil_home(model: &str) -> Result<PathBuf, String> {
+    if !model.contains("set_option veil.smt.trust false") || !model.contains("#check_invariants") {
+        return Err(
+            "the Veil model must set veil.smt.trust to false and run #check_invariants".to_owned(),
+        );
+    }
+    let home = env::var("VEIL_HOME")
+        .or_else(|_| env::var("HOME").map(|h| format!("{h}/.local/share/veil")));
+    home.map(PathBuf::from).map_err(|e| e.to_string())
+}
+
+pub fn absolute(path: &Path) -> Result<String, String> {
+    fs::canonicalize(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn tlc(s: &Slice, module: &str) -> Result<Output, String> {
     let states = absolute(&s.root)? + "/.csf/tlc-" + module;
     let config = format!("{module}.cfg");
     // One worker keeps printed tuples whole.
-    let argv = ["tlc", "-workers", "1", "-coverage", "1", "-cleanup", "-metadir", &states, "-config", &config, module];
-    s.exec(&format!("tlc-{module}"), &s.dir.join("tla"), PROOF_LIMIT, &argv)
+    let argv = [
+        "tlc",
+        "-workers",
+        "1",
+        "-coverage",
+        "1",
+        "-cleanup",
+        "-metadir",
+        &states,
+        "-config",
+        &config,
+        module,
+    ];
+    s.exec(
+        &format!("tlc-{module}"),
+        &s.dir.join("tla"),
+        PROOF_LIMIT,
+        &argv,
+    )
 }
 
 fn tla(s: &Slice) -> Verdict {
@@ -227,21 +426,36 @@ fn conform(s: &Slice) -> Verdict {
     let transitions = parse::transitions(&export.text)?;
     let state_len = transitions.first().map_or(0, |t| t.state_len).to_string();
     let lines = |f: fn(&parse::Transition) -> &str| {
-        transitions.iter().map(|t| f(t).to_owned() + "\n").collect::<String>()
+        transitions
+            .iter()
+            .map(|t| f(t).to_owned() + "\n")
+            .collect::<String>()
     };
     let input = s.logs().join("conform.in");
     fs::write(&input, lines(|t| &t.input)).map_err(|e| e.to_string())?;
     let binary = s.binary()?;
     let logs = s.logs();
-    let out = s.tool(&logs, "conform", &s.root, 5 * MINUTE).run(&[&binary, "replay", &state_len], Some(&input))?;
+    let out = s
+        .tool(&logs, "conform", &s.root, 5 * MINUTE)
+        .run(&[&binary, "replay", &state_len], Some(&input))?;
     succeeded(&out, "replay")?;
     let answers: Vec<&str> = out.text.lines().collect();
     if answers.len() != transitions.len() {
-        return Err(format!("{} transitions but {} answers", transitions.len(), answers.len()));
+        return Err(format!(
+            "{} transitions but {} answers",
+            transitions.len(),
+            answers.len()
+        ));
     }
-    let differs = transitions.iter().zip(answers).find(|(t, got)| t.expected != **got);
+    let differs = transitions
+        .iter()
+        .zip(answers)
+        .find(|(t, got)| t.expected != **got);
     match differs {
-        Some((t, got)) => Err(format!("on `{}` the model gives `{}` but Rust gives `{got}`", t.input, t.expected)),
+        Some((t, got)) => Err(format!(
+            "on `{}` the model gives `{}` but Rust gives `{got}`",
+            t.input, t.expected
+        )),
         None => Ok(format!("{} model transitions replayed", transitions.len())),
     }
 }
@@ -249,7 +463,10 @@ fn conform(s: &Slice) -> Verdict {
 fn flux(s: &Slice) -> Verdict {
     let source = s.read("flux/src/lib.rs")?;
     if !source.contains("core/src/guards.rs") || !source.contains("should_fail") {
-        return Err("flux/src/lib.rs must check core/src/guards.rs and keep a should_fail canary".to_owned());
+        return Err(
+            "flux/src/lib.rs must check core/src/guards.rs and keep a should_fail canary"
+                .to_owned(),
+        );
     }
     if !s.read("core/src/guards.rs")?.contains("flux_rs::sig") {
         return Err("guards.rs has no Flux signature".to_owned());
@@ -259,11 +476,17 @@ fn flux(s: &Slice) -> Verdict {
     if Path::new(&target).exists() {
         fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
     }
-    let argv = ["env", &format!("CARGO_TARGET_DIR={target}"), "cargo", "flux"];
+    let argv = [
+        "env",
+        &format!("CARGO_TARGET_DIR={target}"),
+        "cargo",
+        "flux",
+    ];
     let out = s.exec("flux", &s.dir.join("flux"), PROOF_LIMIT, &argv)?;
     succeeded(&out, "flux")?;
     let checked = format!("Checking {} ", s.package("flux"));
-    out.text.contains(&checked)
+    out.text
+        .contains(&checked)
         .then(|| "guards checked, canaries rejected".to_owned())
         .ok_or_else(|| format!("Flux never checked the slice, see {}", out.log.display()))
 }
@@ -275,15 +498,32 @@ fn verus(s: &Slice) -> Verdict {
 }
 
 fn kani(s: &Slice) -> Verdict {
-    let harnesses = text_of(&s.sources("core/src")?).matches("#[kani::proof]").count();
-    let out = s.exec("kani", &s.root, PROOF_LIMIT, &["cargo", "kani", "-p", &s.package("core")])?;
+    let harnesses = text_of(&s.sources("core/src")?)
+        .matches("#[kani::proof]")
+        .count();
+    let out = s.exec(
+        "kani",
+        &s.root,
+        PROOF_LIMIT,
+        &["cargo", "kani", "-p", &s.package("core")],
+    )?;
     judge(&out, "kani", parse::kani(&out.text, harnesses))
 }
 
 fn mutants(s: &Slice) -> Verdict {
     let output = absolute(&s.root)? + "/.csf/mutants";
     fs::create_dir_all(&output).map_err(|e| e.to_string())?;
-    let argv = ["cargo", "mutants", "--package", &s.package("core"), "--output", &output, "--colors", "never", "--no-shuffle"];
+    let argv = [
+        "cargo",
+        "mutants",
+        "--package",
+        &s.package("core"),
+        "--output",
+        &output,
+        "--colors",
+        "never",
+        "--no-shuffle",
+    ];
     let out = s.exec("mutants", &s.root, 60 * MINUTE, &argv)?;
     let caught = parse::number_before(&out.text, " caught").unwrap_or(0);
     if caught == 0 {
@@ -293,7 +533,16 @@ fn mutants(s: &Slice) -> Verdict {
 }
 
 fn fuzz(s: &Slice) -> Verdict {
-    let argv = ["cargo", "+nightly", "fuzz", "run", "machine", "--", FUZZ_SECONDS, "-print_final_stats=1"];
+    let argv = [
+        "cargo",
+        "+nightly",
+        "fuzz",
+        "run",
+        "machine",
+        "--",
+        FUZZ_SECONDS,
+        "-print_final_stats=1",
+    ];
     let out = s.exec("fuzz", &s.dir, 30 * MINUTE, &argv)?;
     let runs = parse::number_after(&out.text, "stat::number_of_executed_units:").unwrap_or(0);
     succeeded(&out, "fuzzing")?;
@@ -303,7 +552,19 @@ fn fuzz(s: &Slice) -> Verdict {
     Ok(format!("{runs} inputs, no crash"))
 }
 
+fn lock(s: &Slice) -> Lock<'_> {
+    Lock {
+        root: &s.root,
+        name: &s.name,
+        files: FROZEN.iter().map(|f| s.dir.join(f)).collect(),
+    }
+}
+
+pub fn freeze(s: &Slice) -> Verdict {
+    lock::freeze(&lock(s))
+}
+
 /// The approved specification must be the one the Rust was judged against.
 pub fn locked(s: &Slice) -> Verdict {
-    lock::check(s)
+    lock::check(&lock(s))
 }

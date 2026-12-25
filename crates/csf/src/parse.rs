@@ -6,7 +6,10 @@ pub type Verdict = Result<String, String>;
 /// The integer that directly follows `label`.
 pub fn number_after(text: &str, label: &str) -> Option<u64> {
     let rest = text.split_once(label)?.1.trim_start();
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == ',').collect();
+    let digits: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == ',')
+        .collect();
     digits.replace(',', "").parse().ok()
 }
 
@@ -36,26 +39,36 @@ pub fn tlc(text: &str) -> Verdict {
     if !text.contains("Model checking completed. No error has been found.") {
         return Err("TLC did not report a clean, completed run".to_owned());
     }
-    let states = positive(number_before(text, " distinct states found"), "distinct states")?;
+    let states = positive(
+        number_before(text, " distinct states found"),
+        "distinct states",
+    )?;
     let actions = tlc_actions(text);
     if actions.is_empty() {
         return Err("TLC printed no action coverage".to_owned());
     }
-    let dead: Vec<&str> =
-        actions.iter().filter(|(_, taken)| *taken == 0).map(|(name, _)| name.as_str()).collect();
+    let dead: Vec<&str> = actions
+        .iter()
+        .filter(|(_, taken)| *taken == 0)
+        .map(|(name, _)| name.as_str())
+        .collect();
     if !dead.is_empty() {
         return Err(format!("actions never taken: {}", dead.join(", ")));
     }
-    Ok(format!("{states} distinct states, {} actions all taken", actions.len()))
+    Ok(format!(
+        "{states} distinct states, {} actions all taken",
+        actions.len()
+    ))
 }
 
-/// Coverage lines look like `<Commit line 60, col 1 to line 60, col 6 of module Spec>: 3:9`.
+/// Action lines look like `<Commit line 60, col 1 to line 60, col 6 of module Spec>: 3:9`.
+/// Variables print one number, actions print `distinct:taken`.
 fn tlc_actions(text: &str) -> Vec<(String, u64)> {
     text.lines()
         .filter_map(|line| {
             let (head, counts) = line.strip_prefix('<')?.split_once(">: ")?;
             let name = head.split_once(" line ")?.0;
-            let taken = counts.split(':').next_back()?.trim().parse().ok()?;
+            let taken = counts.split_once(':')?.1.trim().parse().ok()?;
             Some((name.to_owned(), taken))
         })
         .collect()
@@ -63,7 +76,10 @@ fn tlc_actions(text: &str) -> Vec<(String, u64)> {
 
 /// Verus prints `verification results:: N verified, M errors`.
 pub fn verus(text: &str) -> Verdict {
-    let results = text.split_once("verification results::").ok_or("Verus printed no results")?.1;
+    let results = text
+        .split_once("verification results::")
+        .ok_or("Verus printed no results")?
+        .1;
     let errors = number_before(results, " errors").ok_or("Verus printed no error count")?;
     if errors > 0 {
         return Err(format!("{errors} Verus errors"));
@@ -74,7 +90,9 @@ pub fn verus(text: &str) -> Verdict {
 
 /// Every harness in the source must have run and every cover must be reachable.
 pub fn kani(text: &str, harnesses: usize) -> Verdict {
-    let wanted = format!("Complete - {harnesses} successfully verified harnesses, 0 failures, {harnesses} total.");
+    let wanted = format!(
+        "Complete - {harnesses} successfully verified harnesses, 0 failures, {harnesses} total."
+    );
     if harnesses == 0 {
         return Err("the slice has no Kani harness".to_owned());
     }
@@ -108,7 +126,10 @@ pub fn veil(text: &str) -> Verdict {
     if text.contains('❌') || text.contains("error:") || text.contains("error(") {
         return Err("Veil rejected the model".to_owned());
     }
-    let proved = text.lines().filter(|l| l.contains("...") && l.contains('✅')).count();
+    let proved = text
+        .lines()
+        .filter(|l| l.contains("...") && l.contains('✅'))
+        .count();
     let goals = text.lines().filter(|l| l.contains("...")).count();
     if proved == 0 || proved != goals {
         return Err(format!("{proved} of {goals} Veil goals proved"));
@@ -118,17 +139,32 @@ pub fn veil(text: &str) -> Verdict {
 
 /// Sum the passing tests, refuse ignored ones.
 pub fn tests(text: &str) -> Verdict {
-    let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("test result:")).collect();
-    if lines.iter().any(|l| number_before(l, " failed") != Some(0) || number_before(l, " ignored") != Some(0)) {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with("test result:"))
+        .collect();
+    if lines
+        .iter()
+        .any(|l| number_before(l, " failed") != Some(0) || number_before(l, " ignored") != Some(0))
+    {
         return Err("failed or ignored tests".to_owned());
     }
-    positive(Some(lines.iter().filter_map(|l| number_before(l, " passed")).sum()), "tests")
-        .map(|n| format!("{n} tests passed"))
+    positive(
+        Some(
+            lines
+                .iter()
+                .filter_map(|l| number_before(l, " passed"))
+                .sum(),
+        ),
+        "tests",
+    )
+    .map(|n| format!("{n} tests passed"))
 }
 
 /// `key=value` counters, as printed by the kit.
 pub fn counter(text: &str, key: &str) -> Option<u64> {
-    text.split_whitespace().find_map(|w| w.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
+    text.split_whitespace()
+        .find_map(|w| w.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
 }
 
 pub fn counters(text: &str, keys: &[&str]) -> Verdict {
@@ -165,7 +201,14 @@ fn transition(chunk: &str) -> Option<Transition> {
     let (state, rest) = tuple(chunk)?;
     let (cmd, rest) = tuple(rest)?;
     let (next, rest) = tuple(rest)?;
-    let outcome: i128 = rest.split_once(">>")?.0.trim().trim_start_matches(',').trim().parse().ok()?;
+    let outcome: i128 = rest
+        .split_once(">>")?
+        .0
+        .trim()
+        .trim_start_matches(',')
+        .trim()
+        .parse()
+        .ok()?;
     Some(Transition {
         input: format!("{} {}", join(&state), join(&cmd)),
         state_len: state.len(),
@@ -175,19 +218,27 @@ fn transition(chunk: &str) -> Option<Transition> {
 
 fn tuple(text: &str) -> Option<(Vec<i128>, &str)> {
     let (inside, rest) = text.split_once("<<")?.1.split_once(">>")?;
-    let values = inside.split(',').map(|v| v.trim().parse().ok()).collect::<Option<Vec<_>>>()?;
+    let values = inside
+        .split(',')
+        .map(|v| v.trim().parse().ok())
+        .collect::<Option<Vec<_>>>()?;
     Some((values, rest))
 }
 
 fn join(values: &[i128]) -> String {
-    values.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
+    values
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const TLC: &str = "<Init line 1, col 1 to line 1, col 4 of module Spec>: 1:1\n\
+    const TLC: &str = "<done line 2, col 1 to line 2, col 4 of module Spec>: 4\n\
+        <Init line 1, col 1 to line 1, col 4 of module Spec>: 1:1\n\
         <Commit line 6, col 1 to line 6, col 6 of module Spec>: 3:9\n\
         Model checking completed. No error has been found.\n\
         99 states generated, 1,204 distinct states found, 0 states left on queue.\n";
@@ -240,7 +291,11 @@ mod tests {
     #[test]
     fn transitions_survive_line_wrapping_and_duplicates() {
         let text = "<<\"CSF\", <<3, 0>>, <<0, 1>>,\n  <<2, 1>>, 0>>\n<<\"CSF\", <<3, 0>>, <<0, 1>>, <<2, 1>>, 0>>";
-        let expected = Transition { input: "3 0 0 1".into(), state_len: 2, expected: "2 1 0".into() };
+        let expected = Transition {
+            input: "3 0 0 1".into(),
+            state_len: 2,
+            expected: "2 1 0".into(),
+        };
         assert_eq!(transitions(text), Ok(vec![expected]));
         assert!(transitions("").is_err());
         assert!(transitions("<<\"CSF\", <<3>>, <<0").is_err());

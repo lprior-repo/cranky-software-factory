@@ -9,6 +9,7 @@ fn account(available: u64, pending: u64, posted: u64) -> Account {
     }
 }
 
+/// R2, R6
 #[test]
 fn reserve_moves_available_to_pending() {
     assert_eq!(
@@ -21,6 +22,7 @@ fn reserve_moves_available_to_pending() {
     );
 }
 
+/// R3, R6
 #[test]
 fn post_moves_pending_to_posted() {
     assert_eq!(
@@ -33,6 +35,7 @@ fn post_moves_pending_to_posted() {
     );
 }
 
+/// R4, R6
 #[test]
 fn void_moves_pending_to_available() {
     assert_eq!(
@@ -45,6 +48,7 @@ fn void_moves_pending_to_available() {
     );
 }
 
+/// R5
 #[test]
 fn zero_is_refused_even_when_funds_exist() {
     for command in [Command::Reserve(0), Command::Post(0), Command::Void(0)] {

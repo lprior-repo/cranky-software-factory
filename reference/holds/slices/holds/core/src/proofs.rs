@@ -24,6 +24,7 @@ fn total(s: &Account) -> u128 {
     u128::from(s.available()) + u128::from(s.pending()) + u128::from(s.posted())
 }
 
+/// R1
 #[kani::proof]
 fn funds_are_conserved() {
     let before = any_account();
@@ -31,6 +32,7 @@ fn funds_are_conserved() {
     assert_eq!(total(&before), total(&after));
 }
 
+/// R6
 #[kani::proof]
 fn refusal_changes_nothing() {
     let before = any_account();
@@ -42,6 +44,7 @@ fn refusal_changes_nothing() {
     }
 }
 
+/// R7
 #[kani::proof]
 fn posted_is_final() {
     let before = any_account();
@@ -49,6 +52,7 @@ fn posted_is_final() {
     assert!(after.posted() >= before.posted());
 }
 
+/// R5
 #[kani::proof]
 fn zero_is_refused() {
     let before = any_account();

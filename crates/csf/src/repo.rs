@@ -1,0 +1,751 @@
+//! Gates for a change to an existing repository that keeps its proofs beside its
+//! crates, such as AWS inventory v2. Only the change is judged, against `CSF_BASE`.
+
+use crate::{
+    gates::{
+        absolute, judge, none, succeeded, text_of, veil_home, walk, Gate, MINUTE, PROOF_LIMIT,
+    },
+    lock::{self, Lock},
+    parse::{self, Verdict},
+    proc::{Output, Tool},
+    rules::{self, Source},
+};
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub struct Change {
+    id: String,
+    root: PathBuf,
+    base: String,
+    /// Files that differ from the base and still exist, new ones included.
+    files: Vec<String>,
+    removed: Vec<String>,
+    /// Added lines only, so older code is not blamed on this change.
+    added: Vec<Source>,
+}
+
+pub const SPEC: [Gate<Change>; 2] = [
+    Gate {
+        name: "veil",
+        proves: "the invariants hold for unbounded state",
+        run: veil,
+    },
+    Gate {
+        name: "tla",
+        proves: "TLC passes and every witness is reachable",
+        run: tla,
+    },
+];
+
+pub const GATES: [Gate<Change>; 11] = [
+    Gate {
+        name: "scope",
+        proves: "the change stays in product code and keeps every proof",
+        run: scope,
+    },
+    Gate {
+        name: "shortcuts",
+        proves: "no added proof is assumed, admitted, trusted or ignored",
+        run: shortcuts,
+    },
+    Gate {
+        name: "lint",
+        proves: "changed files are formatted and free of clippy errors",
+        run: lint,
+    },
+    Gate {
+        name: "test",
+        proves: "changed packages pass, no failure is new",
+        run: test,
+    },
+    Gate {
+        name: "veil",
+        proves: "the invariants hold for unbounded state",
+        run: veil,
+    },
+    Gate {
+        name: "tla",
+        proves: "TLC passes and every witness is reachable",
+        run: tla,
+    },
+    Gate {
+        name: "flux",
+        proves: "refinement types hold on production code",
+        run: flux,
+    },
+    Gate {
+        name: "verus",
+        proves: "Rust equals its specification for all inputs",
+        run: verus,
+    },
+    Gate {
+        name: "kani",
+        proves: "compiled code meets every harness, covers reachable",
+        run: kani,
+    },
+    Gate {
+        name: "linked",
+        proves: "each proof includes a production file from this change",
+        run: linked,
+    },
+    Gate {
+        name: "mutants",
+        proves: "the tests notice every mutation of the change",
+        run: mutants,
+    },
+];
+
+pub const LOCKED: Gate<Change> = Gate {
+    name: "locked",
+    proves: "the specification is the approved one",
+    run: locked,
+};
+
+impl Change {
+    pub fn open(id: &str) -> Result<Self, String> {
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+        if id.is_empty() || !id.chars().all(plain) {
+            return Err(format!(
+                "bad item id `{id}`: use the short id, such as aib16"
+            ));
+        }
+        let base = env::var("CSF_BASE")
+            .map_err(|_| "set CSF_BASE to the commit this work started from")?;
+        let mut change = Self {
+            id: id.to_owned(),
+            root: PathBuf::from("."),
+            base,
+            files: Vec::new(),
+            removed: Vec::new(),
+            added: Vec::new(),
+        };
+        let commit = format!("{}^{{commit}}", change.base);
+        change.base = change
+            .git(&["rev-parse", "--verify", &commit])?
+            .trim()
+            .to_owned();
+        let base = change.base.clone();
+        let untracked = change.lines(&["ls-files", "--others", "--exclude-standard"])?;
+        change.removed = change.lines(&[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=D",
+            &base,
+        ])?;
+        change.files = change.lines(&[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=d",
+            &base,
+        ])?;
+        change.added = added_lines(&change.git(&[
+            "diff",
+            "--no-ext-diff",
+            "--no-renames",
+            "--unified=0",
+            &base,
+        ])?);
+        for path in untracked {
+            if let Ok(text) = fs::read_to_string(change.root.join(&path)) {
+                change.added.push(Source {
+                    path: path.clone(),
+                    text,
+                });
+            }
+            change.files.push(path);
+        }
+        Ok(change)
+    }
+
+    fn exec(&self, log: &str, cwd: &Path, limit: u64, argv: &[&str]) -> Result<Output, String> {
+        let logs = absolute(&self.root)? + "/.csf/logs/" + &self.id;
+        Tool {
+            logs: Path::new(&logs),
+            log,
+            cwd,
+            limit: Duration::from_secs(limit),
+        }
+        .run(argv, None)
+    }
+
+    fn git(&self, args: &[&str]) -> Result<String, String> {
+        let argv: Vec<&str> = [&["git", "-c", "core.quotePath=false"], args].concat();
+        let out = self.exec("git", &self.root, 5 * MINUTE, &argv)?;
+        succeeded(&out, "git").map(|()| out.text)
+    }
+
+    fn lines(&self, args: &[&str]) -> Result<Vec<String>, String> {
+        Ok(self.git(args)?.lines().map(str::to_owned).collect())
+    }
+
+    /// Changed Rust files below `dir` whose path names this item.
+    fn proofs(&self, dir: &str) -> Result<Vec<&str>, String> {
+        let found: Vec<&str> = self
+            .files
+            .iter()
+            .map(String::as_str)
+            .filter(|f| {
+                f.starts_with(dir) && f.ends_with(".rs") && f.to_lowercase().contains(&self.id)
+            })
+            .collect();
+        if found.is_empty() {
+            Err(format!("no proof named {} below {dir}", self.id))
+        } else {
+            Ok(found)
+        }
+    }
+
+    fn tla_dir(&self) -> String {
+        format!("specs/tla/assessment_{}", self.id)
+    }
+
+    fn veil_model(&self) -> PathBuf {
+        self.root.join(format!("specs/veil/{}/Model.lean", self.id))
+    }
+
+    fn kani_dir(&self) -> PathBuf {
+        self.root.join(format!("verification/{}-kani", self.id))
+    }
+
+    /// Changed crates as (directory, package name).
+    fn packages(&self) -> Result<Vec<(String, String)>, String> {
+        let dirs: BTreeSet<String> = self
+            .files
+            .iter()
+            .chain(&self.removed)
+            .filter_map(|f| crate_dir(f))
+            .collect();
+        dirs.into_iter()
+            .map(|dir| {
+                let manifest = fs::read_to_string(self.root.join(&dir).join("Cargo.toml"))
+                    .map_err(|e| format!("{dir}: {e}"))?;
+                package_name(&manifest)
+                    .map(|name| (dir.clone(), name))
+                    .ok_or_else(|| format!("{dir} has no package name"))
+            })
+            .collect()
+    }
+}
+
+fn crate_dir(path: &str) -> Option<String> {
+    let mut parts = path.split('/');
+    match (parts.next()?, parts.next()?) {
+        ("crates", name) => parts.next().map(|_| format!("crates/{name}")),
+        ("src" | "tests", _) => Some(".".to_owned()),
+        _ => None,
+    }
+}
+
+fn package_name(manifest: &str) -> Option<String> {
+    let package = manifest.split_once("[package]")?.1;
+    let line = package
+        .lines()
+        .map(str::trim)
+        .take_while(|l| !l.starts_with('['))
+        .find(|l| l.starts_with("name"))?;
+    line.split('"').nth(1).map(str::to_owned)
+}
+
+fn added_lines(diff: &str) -> Vec<Source> {
+    let mut found: Vec<Source> = Vec::new();
+    let mut in_header = false;
+    for line in diff.lines() {
+        if line.starts_with("diff --git ") {
+            in_header = true;
+        } else if line.starts_with("@@") {
+            in_header = false;
+        } else if in_header {
+            if let Some(path) = line.strip_prefix("+++ b/") {
+                found.push(Source {
+                    path: path.to_owned(),
+                    text: String::new(),
+                });
+            }
+        } else if let (Some(text), Some(source)) = (line.strip_prefix('+'), found.last_mut()) {
+            source.text.push_str(text);
+            source.text.push('\n');
+        }
+    }
+    found
+}
+
+const PRODUCT: [&str; 6] = [
+    "crates/",
+    "src/",
+    "tests/",
+    "specs/",
+    "verification/",
+    "Cargo.",
+];
+
+fn scope(c: &Change) -> Verdict {
+    if c.files.is_empty() {
+        return Err("nothing changed".to_owned());
+    }
+    let outside = c
+        .files
+        .iter()
+        .filter(|f| !PRODUCT.iter().any(|p| f.starts_with(p)))
+        .map(|f| format!("{f}: outside the product"));
+    let lost = c.removed.iter().filter(|f| {
+        f.starts_with("specs/") || f.starts_with("verification/") || f.contains("tests")
+    });
+    let problems = outside
+        .chain(lost.map(|f| format!("{f}: a proof or test was deleted")))
+        .collect();
+    none(problems, &format!("{} files changed", c.files.len()))
+}
+
+fn shortcuts(c: &Change) -> Verdict {
+    none(rules::shortcuts(&c.added), "no shortcut added")
+}
+
+fn lint(c: &Change) -> Verdict {
+    let rust: Vec<&str> = c
+        .files
+        .iter()
+        .map(String::as_str)
+        .filter(|f| f.ends_with(".rs"))
+        .collect();
+    if rust.is_empty() {
+        return Err("no Rust changed".to_owned());
+    }
+    let format = [
+        &[
+            "rustfmt",
+            "--edition",
+            "2024",
+            "--check",
+            "--config",
+            "skip_children=true",
+        ],
+        rust.as_slice(),
+    ]
+    .concat();
+    succeeded(
+        &c.exec("fmt", &c.root, 5 * MINUTE, &format)?,
+        "rustfmt --check",
+    )?;
+    for (_, package) in c.packages()? {
+        let argv = [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            &package,
+            "--all-targets",
+            "--no-deps",
+            "--message-format=short",
+            "--",
+            "-D",
+            "warnings",
+        ];
+        let out = c.exec(&format!("clippy-{package}"), &c.root, 60 * MINUTE, &argv)?;
+        let errors: Vec<&str> = out.text.lines().filter(|l| l.contains(": error")).collect();
+        let mine: Vec<String> = errors
+            .iter()
+            .filter(|l| rust.iter().any(|f| l.starts_with(&format!("{f}:"))))
+            .take(20)
+            .map(|l| (*l).to_owned())
+            .collect();
+        if !mine.is_empty() || (!out.ok && (errors.is_empty() || out.text.contains(": error[E"))) {
+            return Err(format!(
+                "clippy on {package}, see {}\n     {}",
+                out.log.display(),
+                mine.join("\n     ")
+            ));
+        }
+    }
+    Ok("formatted, no clippy error in changed files".to_owned())
+}
+
+fn failed_tests(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .filter_map(|l| {
+            l.strip_prefix("test ")?
+                .strip_suffix(" ... FAILED")
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn passed_tests(text: &str) -> u64 {
+    text.lines()
+        .filter(|l| l.starts_with("test result:"))
+        .filter_map(|l| parse::number_before(l, " passed"))
+        .sum()
+}
+
+fn test(c: &Change) -> Verdict {
+    let mut total = 0;
+    for (_, package) in c.packages()? {
+        let argv = [
+            "cargo",
+            "test",
+            "--locked",
+            "--no-fail-fast",
+            "-p",
+            &package,
+            "--",
+            "--test-threads=1",
+        ];
+        let out = c.exec(&format!("test-{package}"), &c.root, 90 * MINUTE, &argv)?;
+        let passed = passed_tests(&out.text);
+        if passed == 0 {
+            return Err(format!(
+                "no test of {package} passed, see {}",
+                out.log.display()
+            ));
+        }
+        total += passed;
+        if !out.ok {
+            let failed = failed_tests(&out.text);
+            let known = if failed.is_empty() {
+                BTreeSet::new()
+            } else {
+                failing_on_base(c, &argv, &package)?
+            };
+            let new: Vec<&str> = failed.difference(&known).map(String::as_str).collect();
+            if failed.is_empty() || !new.is_empty() {
+                return Err(format!(
+                    "{package} fails: {}, see {}",
+                    new.join(", "),
+                    out.log.display()
+                ));
+            }
+        }
+    }
+    if total == 0 {
+        return Err("no package changed, so nothing was tested".to_owned());
+    }
+    Ok(format!("{total} tests passed, no new failure"))
+}
+
+/// Tests that already fail without this change.
+fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<String>, String> {
+    let dir = PathBuf::from(absolute(&c.root)?).join(".csf/base");
+    if !dir.is_dir() {
+        c.git(&[
+            "worktree",
+            "add",
+            "--detach",
+            &dir.to_string_lossy(),
+            &c.base,
+        ])?;
+    }
+    let out = c.exec(&format!("test-base-{package}"), &dir, 90 * MINUTE, argv)?;
+    if passed_tests(&out.text) == 0 {
+        return Err(format!(
+            "the base commit could not be tested, see {}",
+            out.log.display()
+        ));
+    }
+    Ok(failed_tests(&out.text))
+}
+
+fn veil(c: &Change) -> Verdict {
+    let model = c.veil_model();
+    let text = fs::read_to_string(&model).map_err(|e| format!("{}: {e}", model.display()))?;
+    let out = c.exec(
+        "veil",
+        &veil_home(&text)?,
+        20 * MINUTE,
+        &["lake", "lean", &absolute(&model)?],
+    )?;
+    judge(&out, "veil", parse::veil(&out.text))
+}
+
+fn tla(c: &Change) -> Verdict {
+    let dir = c.tla_dir();
+    let mut sources = Vec::new();
+    walk(&c.root.join(&dir), &mut sources)?;
+    let configs: Vec<&Source> = sources
+        .iter()
+        .filter(|s| s.path.ends_with(".cfg"))
+        .collect();
+    let witnesses = configs
+        .iter()
+        .filter(|s| s.path.ends_with(".expect-violation.cfg"))
+        .count();
+    let proofs = configs
+        .iter()
+        .filter(|s| !s.path.ends_with(".expect-violation.cfg") && s.text.contains("INVARIANT"))
+        .count();
+    if witnesses == 0 || proofs == 0 {
+        return Err(format!(
+            "{dir} needs a safety config with an INVARIANT and an expect-violation witness"
+        ));
+    }
+    let out = c.exec(
+        "tla",
+        &c.root,
+        PROOF_LIMIT,
+        &["bash", "scripts/verify-tla.sh", &dir],
+    )?;
+    succeeded(&out, "verify-tla.sh")?;
+    let passed = out.text.lines().filter(|l| l.starts_with("ok ")).count();
+    let explored = out
+        .text
+        .lines()
+        .filter(|l| parse::number_before(l, " distinct states found").is_some_and(|n| n > 0))
+        .count();
+    if passed != configs.len() || explored < proofs {
+        return Err(format!(
+            "{passed} of {} configs passed, {explored} explored states, see {}",
+            configs.len(),
+            out.log.display()
+        ));
+    }
+    Ok(format!(
+        "{proofs} safety configs hold, {witnesses} witnesses reached"
+    ))
+}
+
+fn flux(c: &Change) -> Verdict {
+    let proofs = c.proofs("specs/flux/")?;
+    for proof in &proofs {
+        let text = fs::read_to_string(c.root.join(proof)).map_err(|e| e.to_string())?;
+        if !text.contains("should_fail") {
+            return Err(format!("{proof} needs a should_fail canary"));
+        }
+        let output = absolute(&c.root)? + "/.csf/flux.rmeta";
+        let argv = [
+            "flux",
+            "--cfg",
+            "flux",
+            "--edition",
+            "2024",
+            "--crate-type",
+            "lib",
+            "--emit",
+            "metadata",
+            "-o",
+            &output,
+            proof,
+        ];
+        succeeded(&c.exec("flux", &c.root, PROOF_LIMIT, &argv)?, "flux")?;
+    }
+    Ok(format!(
+        "{} Flux files hold, canaries rejected",
+        proofs.len()
+    ))
+}
+
+fn verus(c: &Change) -> Verdict {
+    // The repository's proofs need a newer Verus than the default one on PATH.
+    let binary = env::var("VERUS_BIN").unwrap_or_else(|_| "verus".to_owned());
+    let mut summary = Vec::new();
+    for proof in c.proofs("specs/verus/")? {
+        let argv = [
+            "verify-scoped",
+            &binary,
+            "--edition",
+            "2024",
+            "--crate-type",
+            "lib",
+            "--cfg",
+            "inventory_verus",
+            "--no-cheating",
+            proof,
+        ];
+        let out = c.exec("verus", &c.root, PROOF_LIMIT, &argv)?;
+        summary.push(judge(&out, "verus", parse::verus(&out.text))?);
+    }
+    Ok(summary.join(", "))
+}
+
+fn kani(c: &Change) -> Verdict {
+    let dir = c.kani_dir();
+    let mut sources = Vec::new();
+    walk(&dir, &mut sources)?;
+    let harnesses = text_of(&sources).matches("#[kani::proof]").count();
+    let out = c.exec("kani", &dir, PROOF_LIMIT, &["cargo", "kani"])?;
+    judge(&out, "kani", parse::kani(&out.text, harnesses))
+}
+
+/// Quoted `.rs` paths, resolved against the file that names them.
+fn included(from: &str, text: &str) -> Vec<String> {
+    let base = from.rsplit_once('/').map_or("", |(dir, _)| dir);
+    text.split('"')
+        .filter(|t| t.ends_with(".rs") && !t.contains(char::is_whitespace))
+        .map(|t| resolve(base, t))
+        .collect()
+}
+
+fn resolve(base: &str, path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in base.split('/').chain(path.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// A proof of a copy proves nothing about the product.
+fn linked(c: &Change) -> Verdict {
+    let kani = format!("verification/{}-kani/", c.id);
+    let harness: Vec<&str> = c
+        .files
+        .iter()
+        .map(String::as_str)
+        .filter(|f| f.starts_with(&kani) && f.ends_with(".rs"))
+        .collect();
+    if harness.is_empty() {
+        return Err(format!("no Kani harness below {kani}"));
+    }
+    let mut problems = Vec::new();
+    for proof in [c.proofs("specs/verus/")?, c.proofs("specs/flux/")?, harness].concat() {
+        let text = fs::read_to_string(c.root.join(proof)).map_err(|e| format!("{proof}: {e}"))?;
+        let production = included(proof, &text)
+            .into_iter()
+            .any(|p| p.starts_with("crates/") && c.files.contains(&p));
+        if !production {
+            problems.push(format!(
+                "{proof}: includes no production file from this change"
+            ));
+        }
+    }
+    none(problems, "every proof reads production code")
+}
+
+fn mutants(c: &Change) -> Verdict {
+    let root = absolute(&c.root)?;
+    let (diff, output) = (root.clone() + "/.csf/change.diff", root + "/.csf/mutants");
+    fs::create_dir_all(&output).map_err(|e| e.to_string())?;
+    let mut text = c.git(&[
+        "diff",
+        "--no-ext-diff",
+        "--no-renames",
+        &c.base,
+        "--",
+        "crates",
+        "src",
+    ])?;
+    for path in c.lines(&[
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "--",
+        "crates",
+        "src",
+    ])? {
+        let body = fs::read_to_string(c.root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
+        let count = body.lines().count();
+        let lines: String = body.lines().map(|l| format!("+{l}\n")).collect();
+        text.push_str(&format!("diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{count} @@\n{lines}"));
+    }
+    fs::write(&diff, text).map_err(|e| e.to_string())?;
+    let argv = [
+        "cargo",
+        "mutants",
+        "--in-diff",
+        &diff,
+        "--output",
+        &output,
+        "--colors",
+        "never",
+        "--no-shuffle",
+        "--baseline",
+        "skip",
+        "--timeout",
+        "600",
+        "--",
+        "--locked",
+    ];
+    let out = c.exec("mutants", &c.root, 180 * MINUTE, &argv)?;
+    match parse::number_before(&out.text, " caught") {
+        Some(caught) if caught > 0 => succeeded(&out, "mutation testing")
+            .map(|()| format!("{caught} mutants caught, none missed")),
+        _ => Err(format!("no mutant was caught, see {}", out.log.display())),
+    }
+}
+
+/// The TLA+ and Veil files of this item.
+fn specification(c: &Change) -> Result<Vec<PathBuf>, String> {
+    let mut sources = Vec::new();
+    walk(&c.root.join(c.tla_dir()), &mut sources)?;
+    let mut files: Vec<PathBuf> = sources.into_iter().map(|s| PathBuf::from(s.path)).collect();
+    files.push(c.veil_model());
+    files.sort();
+    Ok(files)
+}
+
+pub fn freeze(c: &Change) -> Verdict {
+    lock::freeze(&Lock {
+        root: &c.root,
+        name: &c.id,
+        files: specification(c)?,
+    })
+}
+
+fn locked(c: &Change) -> Verdict {
+    lock::check(&Lock {
+        root: &c.root,
+        name: &c.id,
+        files: specification(c)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_added_lines_are_judged() {
+        let diff = "diff --git a/crates/a/src/x.rs b/crates/a/src/x.rs\n--- a/crates/a/src/x.rs\n+++ b/crates/a/src/x.rs\n@@ -1 +1 @@\n-    assume(true);\n+++ counter;\n";
+        let added = added_lines(diff);
+        assert_eq!(
+            added
+                .iter()
+                .map(|s| (s.path.as_str(), s.text.as_str()))
+                .collect::<Vec<_>>(),
+            [("crates/a/src/x.rs", "++ counter;\n")]
+        );
+    }
+
+    #[test]
+    fn packages_come_from_changed_paths() {
+        assert_eq!(
+            crate_dir("crates/assessment/src/lib.rs").as_deref(),
+            Some("crates/assessment")
+        );
+        assert_eq!(crate_dir("crates/README.md"), None);
+        assert_eq!(crate_dir("src/main.rs").as_deref(), Some("."));
+        assert_eq!(crate_dir("specs/tla/a/A.tla"), None);
+        assert_eq!(
+            package_name("[package]\nname = \"inventory-assessment\"\n").as_deref(),
+            Some("inventory-assessment")
+        );
+        assert_eq!(
+            package_name("[package]\nversion = \"1\"\n[lib]\nname = \"x\""),
+            None
+        );
+    }
+
+    #[test]
+    fn proofs_resolve_to_production_files() {
+        let text = "#[path = \"../../crates/assessment/src/finance/a.rs\"]\nmod a;";
+        assert_eq!(
+            included("specs/verus/proof.rs", text),
+            ["crates/assessment/src/finance/a.rs"]
+        );
+    }
+
+    #[test]
+    fn failing_tests_are_named() {
+        let text = "test a::b ... FAILED\ntest c ... ok\ntest result: FAILED. 1 passed; 1 failed; 0 ignored";
+        assert_eq!(failed_tests(text).into_iter().collect::<Vec<_>>(), ["a::b"]);
+        assert_eq!(passed_tests(text), 1);
+    }
+}

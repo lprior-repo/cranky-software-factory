@@ -9,15 +9,51 @@ pub struct Source {
 
 /// Each marker lets a tool report success without proving anything.
 const SHORTCUTS: [(&str, &[&str]); 5] = [
-    ("rs", &[
-        "assume(", "admit(", "assume_specification", "external_body", "external_fn_specification",
-        "verifier::external", "verifier(external", "#[verus_verify(external", "verifier::truncate",
-        "exec_allows_no_decreases_clause", "flux_rs::trusted", "flux::trusted", "flux_rs::ignore",
-        "flux::ignore", "#[trusted", "kani::stub", "stub_verified", "should_panic", "#[ignore",
-        "todo!(", "unimplemented!(", "unsafe {", "unsafe fn", "unsafe impl", "mutants::skip",
-    ]),
-    ("lean", &["sorry", "admit", "axiom ", "native_decide", "smt.trust true", "violationIsError false",
-        "deferVCGeneration true", "unsafe ", "implemented_by", "assumption ["]),
+    (
+        "rs",
+        &[
+            "assume(",
+            "admit(",
+            "assume_specification",
+            "external_body",
+            "external_fn_specification",
+            "verifier::external",
+            "verifier(external",
+            "#[verus_verify(external",
+            "verifier::truncate",
+            "exec_allows_no_decreases_clause",
+            "flux_rs::trusted",
+            "flux::trusted",
+            "flux_rs::ignore",
+            "flux::ignore",
+            "#[trusted",
+            "kani::stub",
+            "stub_verified",
+            "should_panic",
+            "#[ignore",
+            "todo!(",
+            "unimplemented!(",
+            "unsafe {",
+            "unsafe fn",
+            "unsafe impl",
+            "mutants::skip",
+        ],
+    ),
+    (
+        "lean",
+        &[
+            "sorry",
+            "admit",
+            "axiom ",
+            "native_decide",
+            "smt.trust true",
+            "violationIsError false",
+            "deferVCGeneration true",
+            "unsafe ",
+            "implemented_by",
+            "assumption [",
+        ],
+    ),
     ("tla", &["ASSUME", "AXIOM", "OMITTED"]),
     ("cfg", &["CONSTRAINT", "VIEW", "SYMMETRY"]),
     ("toml", &["cap-lints"]),
@@ -28,13 +64,22 @@ pub fn shortcuts(sources: &[Source]) -> Vec<String> {
         .iter()
         .flat_map(|source| {
             let extension = source.path.rsplit('.').next().unwrap_or_default();
-            let markers = SHORTCUTS.iter().find(|(e, _)| *e == extension).map_or(&[][..], |(_, m)| m);
-            source.text.lines().enumerate().flat_map(move |(index, line)| {
-                markers
-                    .iter()
-                    .filter(|marker| line.contains(**marker) && !permitted(&source.path, line, marker))
-                    .map(move |marker| format!("{}:{}: `{marker}`", source.path, index + 1))
-            })
+            let markers = SHORTCUTS
+                .iter()
+                .find(|(e, _)| *e == extension)
+                .map_or(&[][..], |(_, m)| m);
+            source
+                .text
+                .lines()
+                .enumerate()
+                .flat_map(move |(index, line)| {
+                    markers
+                        .iter()
+                        .filter(|marker| {
+                            line.contains(**marker) && !permitted(&source.path, line, marker)
+                        })
+                        .map(move |marker| format!("{}:{}: `{marker}`", source.path, index + 1))
+                })
         })
         .collect()
 }
@@ -45,22 +90,96 @@ fn permitted(path: &str, line: &str, marker: &str) -> bool {
 }
 
 const IMPURE: [&str; 16] = [
-    "std::fs", "std::net", "std::io", "std::time", "std::thread", "std::env", "std::process",
-    "std::sync", "std::cell", "HashMap", "HashSet", "println!", "eprintln!", "dbg!", "static mut",
+    "std::fs",
+    "std::net",
+    "std::io",
+    "std::time",
+    "std::thread",
+    "std::env",
+    "std::process",
+    "std::sync",
+    "std::cell",
+    "HashMap",
+    "HashSet",
+    "println!",
+    "eprintln!",
+    "dbg!",
+    "static mut",
     "thread_local!",
 ];
 
 pub fn impurities(core: &[Source]) -> Vec<String> {
     core.iter()
         .flat_map(|source| {
-            source.text.lines().enumerate().flat_map(move |(index, line)| {
-                IMPURE
-                    .iter()
-                    .filter(|word| line.contains(**word))
-                    .map(move |word| format!("{}:{}: `{word}` in the pure core", source.path, index + 1))
-            })
+            source
+                .text
+                .lines()
+                .enumerate()
+                .flat_map(move |(index, line)| {
+                    IMPURE
+                        .iter()
+                        .filter(|word| line.contains(**word))
+                        .map(move |word| {
+                            format!("{}:{}: `{word}` in the pure core", source.path, index + 1)
+                        })
+                })
         })
         .collect()
+}
+
+/// Lints may be switched off in the core only for arithmetic that a prover covers:
+/// one `clippy::arithmetic_side_effects` in lib.rs, on `mod guards`.
+pub fn silenced_lints(core: &[Source]) -> Vec<String> {
+    const SILENCERS: [&str; 5] = [
+        "clippy::",
+        "allow(warnings",
+        "allow(unused",
+        "allow(dead_code",
+        "expect(",
+    ];
+    core.iter()
+        .flat_map(|source| {
+            let on_guards = source.path.ends_with("core/src/lib.rs")
+                && source
+                    .text
+                    .split_once("clippy::arithmetic_side_effects")
+                    .and_then(|(_, after)| after.split_once("mod "))
+                    .is_some_and(|(_, name)| name.starts_with("guards;"));
+            let mut allowance = usize::from(on_guards);
+            source
+                .text
+                .lines()
+                .enumerate()
+                .filter_map(move |(index, line)| {
+                    let covered = allowance > 0
+                        && line.trim().trim_end_matches(',') == "clippy::arithmetic_side_effects";
+                    if covered {
+                        allowance = 0;
+                    }
+                    let silenced = SILENCERS.iter().any(|word| line.contains(word));
+                    (silenced && !covered)
+                        .then(|| format!("{}:{}: a lint is switched off", source.path, index + 1))
+                })
+        })
+        .collect()
+}
+
+/// The core keeps the workspace lints, and a slice never tunes the tools that judge it.
+pub fn loosened(manifest: &str, files: &[Source]) -> Vec<String> {
+    let inherits = manifest.split_once("[lints]").is_some_and(|(_, rest)| {
+        rest.lines().map(str::trim).find(|l| !l.is_empty()) == Some("workspace = true")
+    });
+    let missing =
+        (!inherits).then(|| "core/Cargo.toml must set `[lints] workspace = true`".to_owned());
+    let tuned = files
+        .iter()
+        .filter(|f| {
+            ["clippy.toml", "mutants.toml", "rustfmt.toml"]
+                .iter()
+                .any(|n| f.path.ends_with(n))
+        })
+        .map(|f| format!("{}: a slice may not configure its own checks", f.path));
+    missing.into_iter().chain(tuned).collect()
 }
 
 /// The pure core may depend on Verus's library and nothing else.
@@ -85,20 +204,31 @@ pub fn core_dependencies(manifest: &str) -> Vec<String> {
 pub fn requirements(slice: &str) -> Result<BTreeSet<u32>, String> {
     let ids: Vec<u32> = slice
         .lines()
-        .filter_map(|l| l.trim().strip_prefix("- R")?.split_once('.')?.0.parse().ok())
+        .filter_map(|l| {
+            l.trim()
+                .strip_prefix("- R")?
+                .split_once('.')?
+                .0
+                .parse()
+                .ok()
+        })
         .collect();
     let set: BTreeSet<u32> = ids.iter().copied().collect();
     let last = u32::try_from(ids.len()).unwrap_or(u32::MAX);
     if ids.is_empty() || set.len() != ids.len() || set.last() != Some(&last) {
-        return Err("slice.md needs unique requirements numbered R1, R2, ... with no gaps".to_owned());
+        return Err(
+            "slice.md needs unique requirements numbered R1, R2, ... with no gaps".to_owned(),
+        );
     }
     Ok(set)
 }
 
 /// Ids mentioned in text, expanding ranges such as `R2 to R5`.
 pub fn mentioned(text: &str) -> BTreeSet<u32> {
-    let words: Vec<&str> =
-        text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
     let id = |w: &str| w.strip_prefix('R').and_then(|n| n.parse::<u32>().ok());
     let single = words.iter().filter_map(|w| id(w));
     let ranges = words.windows(3).filter_map(|w| match w {
@@ -117,7 +247,10 @@ pub fn untraced(wanted: &BTreeSet<u32>, model: &str, checks: &str) -> Vec<String
             let missing = |seen: &BTreeSet<u32>, place: &str| {
                 (!seen.contains(id)).then(|| format!("R{id} is not covered by {place}"))
             };
-            [missing(&model, "the TLA+ or Veil model"), missing(&checks, "a Rust test or proof")]
+            [
+                missing(&model, "the TLA+ or Veil model"),
+                missing(&checks, "a Rust test or proof"),
+            ]
         })
         .flatten()
         .collect()
@@ -128,7 +261,10 @@ mod tests {
     use super::*;
 
     fn source(path: &str, text: &str) -> Vec<Source> {
-        vec![Source { path: path.into(), text: text.into() }]
+        vec![Source {
+            path: path.into(),
+            text: text.into(),
+        }]
     }
 
     #[test]
@@ -143,18 +279,47 @@ mod tests {
             ("tla/Spec.tla", "ASSUME Total = 0"),
             ("tla/Spec.cfg", "CONSTRAINT Small"),
         ] {
-            assert!(!shortcuts(&source(path, text)).is_empty(), "missed `{text}`");
+            assert!(
+                !shortcuts(&source(path, text)).is_empty(),
+                "missed `{text}`"
+            );
         }
         assert!(shortcuts(&source("core/src/proofs.rs", "kani::assume(x.is_some());")).is_empty());
     }
 
     #[test]
     fn the_core_is_pure() {
-        assert_eq!(impurities(&source("core/src/lib.rs", "use std::time::Instant;")).len(), 1);
-        assert!(core_dependencies("[dependencies]\nvstd = \"1\"\n[lints]\nworkspace = true").is_empty());
+        assert_eq!(
+            impurities(&source("core/src/lib.rs", "use std::time::Instant;")).len(),
+            1
+        );
+        assert!(
+            core_dependencies("[dependencies]\nvstd = \"1\"\n[lints]\nworkspace = true").is_empty()
+        );
         assert_eq!(core_dependencies("[dependencies]\nrand = \"1\""), ["rand"]);
-        assert_eq!(core_dependencies("[dependencies.rand]\nversion = \"1\"").len(), 2);
-        assert_eq!(core_dependencies("[build-dependencies]\ncc = \"1\"").len(), 2);
+        assert_eq!(
+            core_dependencies("[dependencies.rand]\nversion = \"1\"").len(),
+            2
+        );
+        assert_eq!(
+            core_dependencies("[build-dependencies]\ncc = \"1\"").len(),
+            2
+        );
+    }
+
+    #[test]
+    fn checks_cannot_be_loosened() {
+        let ok = "#[allow(\n    clippy::arithmetic_side_effects,\n    reason = \"proved\"\n)]\npub mod guards;";
+        let silenced = |text: &str| silenced_lints(&source("core/src/lib.rs", text)).len();
+        assert_eq!(silenced(ok), 0);
+        assert_eq!(silenced(&ok.replace("guards", "other")), 1);
+        assert_eq!(silenced(&format!("{ok}\n{ok}")), 1);
+        assert_eq!(silenced("#![allow(clippy::panic)]"), 1);
+        assert!(loosened("[lints]\nworkspace = true", &source("core/src/lib.rs", "")).is_empty());
+        assert_eq!(
+            loosened("[dependencies]", &source("core/clippy.toml", "")).len(),
+            2
+        );
     }
 
     #[test]
@@ -164,6 +329,9 @@ mod tests {
         assert!(requirements("nothing").is_err());
         let wanted = requirements("- R1. a\n- R2. b\n- R3. c").unwrap_or_default();
         assert!(untraced(&wanted, "(* R1 to R3 *)", "// R1, R2 and R3").is_empty());
-        assert_eq!(untraced(&wanted, "R1 to R3", "R1 R2"), ["R3 is not covered by a Rust test or proof"]);
+        assert_eq!(
+            untraced(&wanted, "R1 to R3", "R1 R2"),
+            ["R3 is not covered by a Rust test or proof"]
+        );
     }
 }
