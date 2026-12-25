@@ -4,8 +4,10 @@ A [Fabro](https://docs.fabro.sh) pipeline that takes one slice of work to verifi
 Rust, using coding agents on local GPUs. Agents write and review. Only the gates
 decide whether a slice is done.
 
-**Status: under construction.** The gates run. No slice has yet gone end to end
-through Fabro.
+**Status: working for new slices.** On 25 December 2026 a seat-booking slice with five
+requirements went from `slice.md` to certified in 87 minutes, written and reviewed by
+models on one RTX 5090 and one RTX 3090. It passed `csf certify` again in a clean
+clone. Changes to an existing repository (`csf repo`) have not yet passed end to end.
 
 ```mermaid
 flowchart LR
