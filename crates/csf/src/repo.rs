@@ -589,7 +589,13 @@ fn flux(c: &Change) -> Verdict {
 
 fn verus(c: &Change) -> Verdict {
     // The repository's proofs need a newer Verus than the default one on PATH.
-    let binary = env::var("VERUS_BIN").unwrap_or_else(|_| "verus".to_owned());
+    // Prefer VERUS_BIN, then the pinned verus-aws-inventory install under
+    // ~/.local/share/verus, and only then a bare `verus`.
+    let binary = env::var("VERUS_BIN").ok().filter(|v| !v.is_empty()).or_else(|| {
+        let home = env::var("HOME").ok()?;
+        let dir = format!("{home}/.local/share/verus/0.2026.12.06.d8ac11a/verus-x86-linux/verus");
+        (fs::metadata(&dir).is_ok()).then_some(dir)
+    }).unwrap_or_else(|| "verus".to_owned());
     let mut summary = Vec::new();
     for proof in c.proofs("specs/verus/")? {
         let source = absolute(&c.root.join(proof))?;
