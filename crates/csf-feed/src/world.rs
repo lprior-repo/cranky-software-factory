@@ -1,6 +1,6 @@
 //! The only module that talks to `bd`, `git`, `fabro` and the disk.
 
-use crate::{config::Config, core::{Bead, Blocked}};
+use crate::{config::Config, core::{catalog, Bead, Blocked, Catalog}};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -17,6 +17,8 @@ const NETWORK: u64 = 3600;
 const NO_PUSH: &str = "no-push";
 /// Local branch the runs start from. Not `main`, which a global Git setting may hide from clones.
 const HERE: &str = "csf-base";
+/// Marks a directory as a catalog.
+const CATALOG: &str = "aws-api.catalog";
 const UNBORN: &str = "0000000000000000000000000000000000000000";
 
 pub struct World<'a>(pub &'a Config);
@@ -249,6 +251,67 @@ impl World<'_> {
         self.seal()?;
         self.git(QUICK * 5, &["checkout", "--quiet", "--force", "-B", HERE, commit])?.good("git checkout")?;
         self.git(QUICK * 5, &["clean", "-ffdxq"])?.good("git clean").map(drop)
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.0.catalog.with_extension("commit")
+    }
+
+    pub fn catalog(&self, base: &str) -> Result<Catalog, String> {
+        let whole = fs::metadata(self.0.catalog.join(CATALOG)).is_ok_and(|m| m.len() > 0);
+        let built = fs::read_to_string(self.marker()).ok().and_then(|t| sha(&t).ok()).filter(|_| whole);
+        let changed = match &built {
+            Some(built) if built != base && self.0.base.exists() => {
+                let mut args = vec!["diff", "--quiet", built, base, "--"];
+                args.extend(self.0.catalog_inputs.iter().map(String::as_str));
+                match self.git(QUICK, &args)?.code {
+                    0 => Some(false),
+                    1 => Some(true),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        Ok(catalog(built.as_deref(), base, changed))
+    }
+
+    /// Build the catalog in the base clone, which stands at `base`, then put it in place.
+    pub fn build_catalog(&self, base: &str) -> Result<(), String> {
+        let (place, marker) = (&self.0.catalog, self.marker());
+        let [partial, old] = ["partial", "old"].map(|end| place.with_extension(end));
+        if place.exists() && !place.join(CATALOG).is_file() {
+            return Err(format!("{} is not a catalog, so it is not replaced", place.display()));
+        }
+        for line in &self.0.catalog_build {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let (program, args) = words.split_first().ok_or("catalog_build has an empty command")?;
+            run(&self.0.base, NETWORK, program, args)?.good(line)?;
+        }
+        let made = self.0.base.join("catalog");
+        if !fs::metadata(made.join(CATALOG)).is_ok_and(|m| m.len() > 0) {
+            return Err(format!("catalog_build wrote no catalog/{CATALOG}"));
+        }
+        fs::create_dir_all(place.parent().ok_or("bad catalog path")?).map_err(|e| e.to_string())?;
+        for stale in [&partial, &old] {
+            if stale.exists() {
+                fs::remove_dir_all(stale).map_err(|e| e.to_string())?;
+            }
+        }
+        let args = [OsStr::new("-a"), OsStr::new("--reflink=auto"), made.as_os_str(), partial.as_os_str()];
+        run(&self.0.base, QUICK * 5, "cp", &args)?.good("cp")?;
+        // Without the marker a half finished swap counts as stale.
+        if marker.exists() {
+            fs::remove_file(&marker).map_err(|e| e.to_string())?;
+        }
+        if place.exists() {
+            fs::rename(place, &old).map_err(|e| e.to_string())?;
+        }
+        fs::rename(&partial, place).map_err(|e| e.to_string())?;
+        replace(&marker, &format!("{base}\n"))?;
+        if old.exists() {
+            fs::remove_dir_all(&old).map_err(|e| e.to_string())?;
+        }
+        self.rebase(base)
     }
 
     /// The remote tip, without touching any clone.

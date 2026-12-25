@@ -106,7 +106,8 @@ impl World {
         world.put("workflow.toml", "")?;
         world.put("verus", "")?;
         world.put("reference", "")?;
-        world.put("catalog", "")?;
+        world.put("make-catalog", "#!/bin/sh\necho make-catalog >> \"$WORLD/log\"\n[ -e \"$WORLD/no-catalog\" ] && exit 1\nmkdir catalog && cp a catalog/aws-api.catalog\n")?;
+        fs::set_permissions(world.0.join("make-catalog"), fs::Permissions::from_mode(0o755))?;
         world.put("outcome", "succeeded completed\n")?;
         world.put("items/p-a", "open||task|First\n")?;
         let at = |path: &str| world.0.join(path).display().to_string();
@@ -115,9 +116,11 @@ impl World {
 verus='{}'
 reference='{}'
 catalog='{}'
+catalog_inputs=['a']
+catalog_build=['{}']
 bd='{}'\ngit='{}'\nfabro='{}'\nactor='feeder'\npoll_seconds=1\nwatch_seconds=1\nmin_free_gb=0\ndisks=['{}']\n",
             at("tracker"), at("base"), at("remote"), at("campaign"), at("state"), at("workflow.toml"),
-            at("verus"), at("reference"), at("catalog"),
+            at("verus"), at("reference"), at("catalog"), at("make-catalog"),
             at("bd"), at("git"), at("fabro"), at("state"),
         ))?;
         Ok(world)
@@ -292,6 +295,34 @@ fn a_released_item_that_unblocks_the_most_goes_first() -> Outcome {
     assert!(w.feed("once")?.status.success());
     assert!(w.read("items/p-z").starts_with("in_progress|feeder|"));
     assert!(w.read("items/p-a").starts_with("open||"));
+    Ok(())
+}
+
+#[test]
+fn the_catalog_is_rebuilt_only_when_its_inputs_change() -> Outcome {
+    let w = World::new("catalog")?;
+    let builds = |w: &World| w.read("log").lines().filter(|l| *l == "make-catalog").count();
+    let push = |w: &World, file: &str| {
+        let script = format!("cd seed; echo changed > {file}; git add .
+            git -c user.name=t -c user.email=t@t commit -qm next; git push -q ../remote main");
+        sh(&w.0, &script)
+    };
+    assert!(w.feed("once")?.status.success());
+    assert_eq!((builds(&w), w.read("catalog/aws-api.catalog").as_str()), (1, "one\n"));
+    push(&w, "unrelated")?;
+    w.put("items/p-b", "open||task|Second\n")?;
+    assert!(w.feed("once")?.status.success());
+    assert_eq!(builds(&w), 1);
+    push(&w, "a")?;
+    w.put("no-catalog", "")?;
+    w.put("items/p-c", "open||task|Third\n")?;
+    assert!(!w.feed("once")?.status.success(), "no run may start on a stale catalog");
+    assert!(w.read("items/p-c").starts_with("open||"));
+    assert_eq!(w.launches(), 2);
+    fs::remove_file(w.0.join("no-catalog"))?;
+    assert!(w.feed("once")?.status.success());
+    assert_eq!((w.launches(), w.read("catalog/aws-api.catalog").as_str()), (3, "changed\n"));
+    assert_eq!(w.read("catalog.commit").trim(), sh(&w.0, "git -C remote rev-parse main")?);
     Ok(())
 }
 

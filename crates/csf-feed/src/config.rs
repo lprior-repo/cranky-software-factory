@@ -26,7 +26,12 @@ pub struct Config {
     /// Finished project that the workflow shows as an example.
     pub reference: PathBuf,
     /// Generated `catalog/` of the target repository. Git ignores it, so a clone has none.
+    /// The feeder rebuilds it, and keeps the commit it was built from in a `.commit` file beside it.
     pub catalog: PathBuf,
+    /// Paths in the target repository that the catalog is made from.
+    pub catalog_inputs: Vec<String>,
+    /// Commands that write `catalog/` in the base clone, one per entry, split at spaces.
+    pub catalog_build: Vec<String>,
     /// Name the claims are made under. Nobody else may use it.
     pub actor: String,
     pub bd: String,
@@ -51,6 +56,8 @@ impl Default for Config {
         let start = "run --detach --environment local --label csf=feed --label csf-feed={key} \
             -I bead={id} -I tracker={tracker} -I verus={verus} -I reference={reference} \
             -I catalog={catalog} {workflow}";
+        let inputs = "crates/catalog-tool crates/harness crates/core scripts/catalog-inputs Cargo.toml Cargo.lock \
+            models.lock moon.yml .gitmodules .gitattributes .local/aws-models";
         Self {
             tracker: "~/src/aws-inventory-v2".into(),
             base: "~/.local/share/csf/aws-inventory-v2".into(),
@@ -63,6 +70,16 @@ impl Default for Config {
             verus: "~/.local/share/verus/0.2026.12.06.d8ac11a/verus-x86-linux/verus".into(),
             reference: "~/src/cranky-software-factory/reference/holds".into(),
             catalog: "~/.local/share/csf/catalog".into(),
+            catalog_inputs: inputs.split(' ').map(str::to_owned).collect(),
+            catalog_build: [
+                "git lfs install --local",
+                "git fetch --no-tags origin fabcbd702dad135aace124ae477add0685afc99e",
+                "git lfs fetch origin fabcbd702dad135aace124ae477add0685afc99e",
+                // Forced, because a cached result would write no files into a clean clone.
+                "moon run --force aws-inventory:catalog-bootstrap",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
             actor: "csf-feed".into(),
             bd: "bd".into(),
             git: "git".into(),
@@ -113,7 +130,7 @@ impl Config {
 
     /// The first thing a run needs that is not there.
     pub fn missing(&self) -> Option<String> {
-        [&self.workflow, &self.verus, &self.reference, &self.catalog]
+        [&self.workflow, &self.verus, &self.reference]
             .into_iter()
             .find(|path| !path.exists())
             .map(|path| format!("{} does not exist", path.display()))
@@ -172,6 +189,11 @@ impl Config {
         if base.starts_with(&tracker) || tracker.starts_with(&base) {
             return Err("the base clone overlaps the tracker checkout".to_owned());
         }
+        // The catalog directory gets replaced.
+        let catalog = real(&self.catalog);
+        if [&base, &tracker].iter().any(|other| catalog.starts_with(other) || other.starts_with(&catalog)) {
+            return Err("the catalog overlaps a checkout".to_owned());
+        }
         if self.actor.trim().is_empty() {
             return Err("actor is empty".to_owned());
         }
@@ -206,6 +228,7 @@ mod tests {
             "base = 'relative'",
             "start = ['run', '{id}']",
             "start = ['{id}', '{key}', '{typo}']",
+            "catalog = '~/src/aws-inventory-v2/catalog'",
             "actor = ''",
             "tries = 0",
             "typo = 1",

@@ -8,7 +8,8 @@ After=network-online.target fabro.service
 
 [Service]
 Type=exec
-Environment=PATH=%h/.fabro/bin:%h/.local/bin:%h/.cargo/bin:%h/.elan/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin
+# The mise shims come before ~/.cargo/bin, which may hold another program named moon.
+Environment=PATH=%h/.fabro/bin:%h/.local/bin:%h/.local/share/mise/shims:%h/.cargo/bin:%h/.elan/bin:/usr/local/bin:/usr/bin
 ExecStart=%h/.local/bin/csf-feed run
 # Runs live in the Fabro server. The feeder reattaches after a restart.
 Restart=always

@@ -245,6 +245,25 @@ pub fn scan(ready: Vec<Bead>, view: &View, at: u64) -> Scan {
     found
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Catalog {
+    Fresh,
+    Stale,
+    /// The commits cannot be compared here.
+    Unknown,
+}
+
+/// `changed` tells whether the inputs differ between the two commits, if that is known.
+pub fn catalog(built: Option<&str>, base: &str, changed: Option<bool>) -> Catalog {
+    match (built, changed) {
+        (None, _) => Catalog::Stale,
+        (Some(built), _) if built == base => Catalog::Fresh,
+        (Some(_), Some(false)) => Catalog::Fresh,
+        (Some(_), Some(true)) => Catalog::Stale,
+        (Some(_), None) => Catalog::Unknown,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Claim {
     Won,
@@ -451,6 +470,15 @@ mod tests {
         for kind in ["running", "runnable", "starting", "blocked", "paused", "removing", "new-kind"] {
             assert!(matches!(progress(kind, ""), Progress::Live(_)), "{kind}");
         }
+    }
+
+    #[test]
+    fn a_catalog_is_fresh_only_while_its_inputs_are_the_same() {
+        assert_eq!(catalog(Some("b"), "b", None), Catalog::Fresh);
+        assert_eq!(catalog(Some("a"), "b", Some(false)), Catalog::Fresh);
+        assert_eq!(catalog(Some("a"), "b", Some(true)), Catalog::Stale);
+        assert_eq!(catalog(Some("a"), "b", None), Catalog::Unknown);
+        assert_eq!(catalog(None, "b", Some(false)), Catalog::Stale);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use crate::{
     config::Config,
-    core::{claimed, hold, progress, scan, Claim, Current, End, Graph, Holder, Progress, Record, Scan, Stage, State, View},
+    core::{claimed, hold, progress, scan, Catalog, Claim, Current, End, Graph, Holder, Progress, Record, Scan, Stage, State, View},
     world::{replace, World},
 };
 use std::{
@@ -80,6 +80,11 @@ pub fn plan(config: &Config) -> Result<String, String> {
     let held = hold(world.stopped(), world.free()?, config.min_free_gb * 1_000_000_000);
     out.push(format!("hold     {}", held.as_deref().unwrap_or("none")));
     out.push(format!("missing  {}", config.missing().as_deref().unwrap_or("nothing")));
+    out.push(match world.catalog(&base)? {
+        Catalog::Fresh => "catalog  fresh".to_owned(),
+        Catalog::Stale => "catalog  stale, will be rebuilt before the next claim".to_owned(),
+        Catalog::Unknown => "catalog  built from another commit, compared at the next refresh".to_owned(),
+    });
     if let Some(next) = found.waiting.first() {
         out.push(format!("command  fabro {}", config.arguments(&next.bead.id, "KEY").join(" ")));
     }
@@ -176,6 +181,12 @@ impl<'a> Feed<'a> {
         self.state.scan = survey(self.config, &self.world, &base, &self.state)?;
         if self.state.scan.waiting.is_empty() {
             return self.save("nothing eligible, will look again").map(|()| Pace::Wait);
+        }
+        if self.world.catalog(&base)? != Catalog::Fresh {
+            self.save(format!("rebuilding the catalog for {base}"))?;
+            self.world.build_catalog(&base)?;
+            // Time has passed, so look at everything again before claiming.
+            return self.save("catalog rebuilt").map(|()| Pace::Next);
         }
         let bead = self.state.scan.waiting.remove(0).bead;
         let since = self.world.now();
