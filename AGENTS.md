@@ -31,6 +31,8 @@ The rest of this file is for changing the factory itself.
   A test fails if you forget.
 - The proof tools share one queue on each machine. A quiet tool is usually waiting.
   Do not kill it or go around it.
+- Do not start Fabro from this checkout: `fabro run` and `fabro preflight` push the
+  current branch to `origin`. Use a clone.
 - This repository is public. Commit no secrets and no personal paths.
 
 ## Checks

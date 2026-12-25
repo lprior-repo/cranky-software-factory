@@ -9,7 +9,8 @@ You write the requirements. The Fabro workflow writes the specification, the Rus
 and the proofs on local models. `csf` decides whether the result is done.
 
 Run every command from the root of the project's Git repository. `FACTORY` below
-is your checkout of cranky-software-factory.
+is your checkout of cranky-software-factory. If this skill is installed as a link,
+`realpath` on this file shows where that is.
 
 This is for a new, self-contained slice, in a new project or an existing one. To
 change code that already exists in AWS inventory v2, use the `aws-inventory` workflow
@@ -57,7 +58,15 @@ Fabro ignores an environment named in the workflow file, so keep that flag. The
 command prints a run ID. Use `fabro attach ID` to follow it and `fabro wait ID` to block
 until it ends. A run can be quiet for a long time while proofs wait in the queue.
 
-The result is on the local branch `fabro/run/ID`. Nothing is pushed.
+The result is on the local branch `fabro/run/ID`.
+
+`fabro run` and `fabro preflight` push your current branch to `origin` when it has
+unpushed commits. To prevent that, start from a clone whose push address goes nowhere:
+
+```sh
+git clone . ../NAME-run && cd ../NAME-run
+git remote set-url --push origin no-push
+```
 
 ## 4. Read the outcome
 
