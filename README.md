@@ -52,13 +52,26 @@ tool. The link between TLA+ and Rust is checked only within TLC's bounds.
 
 - `crates/csf`: the gate runner
 - `crates/csf-kit`: write-ahead log, retries, simulator, server and twin for a slice
+- `crates/csf-feed`: starts runs from a project's `bd` tracker, one at a time
 - `reference/holds`: a worked example, credit holds with eight requirements
+- `template`: what `csf new` writes
 - `.fabro/workflows`: the pipeline
+- `skill/verified-slice`: instructions for coding agents
+
+## Start a slice
+
+```sh
+csf new NAME
+```
+
+Then follow `skill/verified-slice/SKILL.md`. `fabro run` and `fabro preflight` push
+your current branch to `origin`, so start them from a clone that cannot push.
 
 ## Get all the code
 
 `crates/csf/sources.tsv` pins the exact commit of every tool: Fabro, Veil, Flux,
-Verus, Kani, TLA+, `cargo-mutants`, `cargo-fuzz` and the Basalt model server.
+Verus, Kani, TLA+, `cargo-mutants`, `cargo-fuzz` and the two model servers, Basalt
+and NInfer-all.
 
 ```sh
 csf sources ../csf-sources
