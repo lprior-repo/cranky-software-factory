@@ -8,6 +8,7 @@ The reason is in the most recent stage above that reports a problem: a `FAIL` li
 4. For a review finding, first write a test or proof that fails because of it. Then repair the code. If you can show the finding is wrong, keep the test that shows it.
 5. If Rust and the specification disagree, Rust is wrong.
 6. A proof that fails may have found a real bug. Check the code before you change the proof. Never remove or weaken a contract, harness, cover, assertion or test.
+   A cover that is not reached means the assumptions are too strong or contradict each other: repair them, do not make the cover trivial.
 7. A surviving mutant means a test is missing. Add the test.
 
 Rerun the gates that failed, and `. .csf/env && csf repo gate {{ inputs.bead }} scope shortcuts lint linked`, until they pass. The next step runs all of them.

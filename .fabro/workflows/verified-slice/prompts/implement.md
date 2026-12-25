@@ -11,10 +11,10 @@ Write, in `slices/{{ inputs.slice }}/`. Files that exist are placeholders that f
    - `step(state, command) -> (state, outcome)`: total, with no panics, equal to `Apply` branch for branch.
    - `src/guards.rs`: the checked arithmetic, with Flux signatures and Verus contracts on the same functions.
    - Verus: `step` ensures it equals `step_spec`, and ensures each requirement.
-   - `src/proofs.rs`: Kani harnesses over the compiled code, with `kani::cover!` to show that both accepted and refused cases are reached.
+   - `src/proofs.rs`: Kani harnesses over the compiled code. Every harness needs, in its own body and after its last `kani::assume`, at least one `kani::cover!` that is reached. Across the harnesses, cover both accepted and refused cases.
    - `tests/`: one example per requirement, with the exact edges on both sides. Mutation testing must find that every change to the core breaks a test.
 2. `app/`, package `{{ inputs.slice }}-app`, binary `{{ inputs.slice }}`: implements `csf_kit::Machine` and calls `csf_kit::run`. It translates rows to domain types and decides nothing. Row and outcome codes must equal those in `Export.tla`.
-3. `flux/`: checks the production `core/src/guards.rs` by path, with `should_fail` canaries.
+3. `flux/`: checks the production `core/src/guards.rs` by path. In `src/lib.rs`, every `pub fn` of `guards.rs` needs one call that Flux accepts and one call in a `should_fail` function that Flux rejects, both written as `guards::name(...)`. Make the accepted call depend on the exact value, as `must_be_two` does in the worked example, so that a contract that only says a value exists is not enough.
 4. `fuzz/`: the `machine` target, as in the worked example.
 
 Put each requirement id beside the test or proof that checks it.
