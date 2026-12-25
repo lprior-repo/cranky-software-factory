@@ -345,15 +345,21 @@ fn kit(s: &Slice) -> Verdict {
 }
 
 fn trace(s: &Slice) -> Verdict {
-    let wanted = rules::requirements(&s.read("slice.md")?)?;
+    let spec = s.read("slice.md")?;
+    let wanted = rules::requirements(&spec)?;
     let model = [s.sources("tla")?, s.sources("veil")?]
         .map(|v| text_of(&v))
         .join("\n");
-    let checks = [s.sources("core")?, s.sources("app")?]
+    let tests = [s.sources("core")?, s.sources("app")?]
+        .map(|v| text_of(&v))
+        .join("\n");
+    // The code the proof gates judge: core and app sources without their
+    // test items. A helper defined only in a test is not verified.
+    let verified = [s.sources("core/src")?, s.sources("app/src")?]
         .map(|v| text_of(&v))
         .join("\n");
     none(
-        rules::untraced(&wanted, &model, &checks),
+        rules::untraced(&wanted, &model, &spec, &tests, &verified),
         &format!("{} requirements traced", wanted.len()),
     )
 }

@@ -209,10 +209,12 @@ impl Change {
         }
     }
 
-    /// The TLA+ directory this change touched. The repo names it after the
-    /// file stem (`assessment_wnetwork03` for `aiwnetwork03`), not the id,
-    /// so discover it from the change instead of guessing.
-    fn tla_dir(&self) -> Result<String, String> {
+    /// Every TLA+ directory this change touched. The repo names an area after
+    /// the file stem (`assessment_wnetwork03` for `aiwnetwork03`) and a stem
+    /// may drop a prefix, so no name can be guessed: judge them all. Picking
+    /// one would let a small unrelated area stand in for the real model, and a
+    /// four-state decoy would satisfy the whole gate.
+    fn tla_dirs(&self) -> Result<Vec<String>, String> {
         let mut dirs: Vec<String> = self
             .files
             .iter()
@@ -228,12 +230,23 @@ impl Change {
         if dirs.is_empty() {
             return Err("no TLA+ directory under specs/tla/ in this change".to_owned());
         }
-        let preferred = format!("specs/tla/assessment_{}", self.id);
-        let fallback = dirs[0].clone();
-        Ok(dirs
-            .into_iter()
-            .find(|dir| *dir == preferred)
-            .unwrap_or(fallback))
+        Ok(dirs)
+    }
+
+    /// The names an area modelling this item may have. A change that brings its
+    /// own tiny area under an unrelated name is not modelling the item, it is
+    /// manufacturing a spec that is cheap to satisfy.
+    fn area_names(&self) -> Vec<String> {
+        let mut names = vec![self.id.clone()];
+        if let Some(stem) = self.id.strip_prefix("ai") {
+            names.push(stem.to_owned());
+        }
+        let prefixed = names
+            .iter()
+            .map(|name| format!("assessment_{name}"))
+            .collect::<Vec<_>>();
+        names.extend(prefixed);
+        names
     }
 
     fn veil_model(&self) -> Result<PathBuf, String> {
@@ -517,41 +530,64 @@ fn veil(c: &Change) -> Verdict {
 }
 
 fn tla(c: &Change) -> Verdict {
-    let dir = c.tla_dir()?;
-    let mut sources = Vec::new();
-    walk(&c.root.join(&dir), &mut sources)?;
-    let configs: Vec<&Source> = sources
-        .iter()
-        .filter(|s| s.path.ends_with(".cfg"))
-        .collect();
-    let witnesses = configs
-        .iter()
-        .filter(|s| s.path.ends_with(".expect-violation.cfg"))
-        .count();
-    let proofs = configs
-        .iter()
-        .filter(|s| !s.path.ends_with(".expect-violation.cfg") && s.text.contains("INVARIANT"))
-        .count();
-    if witnesses == 0 || proofs == 0 {
-        return Err(format!(
-            "{dir} needs a safety config with an INVARIANT and an expect-violation witness"
-        ));
+    let mut all = Vec::new();
+    for dir in &c.tla_dirs()? {
+        // A TLA area named after another item, or after nothing at all, is a
+        // spec made to be cheap to satisfy. Judge only areas for this item.
+        let name = dir.trim_start_matches("specs/tla/");
+        if !c.area_names().contains(&name.to_owned()) {
+            return Err(format!(
+                "{dir} does not model {}: name it for the item or its file stem",
+                c.id
+            ));
+        }
+        let mut sources = Vec::new();
+        walk(&c.root.join(dir), &mut sources)?;
+        all.push((dir.clone(), sources));
+    }
+    let mut proofs = 0;
+    let mut witnesses = 0;
+    for (dir, sources) in &all {
+        let configs: Vec<&Source> = sources
+            .iter()
+            .filter(|s| s.path.ends_with(".cfg"))
+            .collect();
+        let dir_witnesses = configs
+            .iter()
+            .filter(|s| s.path.ends_with(".expect-violation.cfg"))
+            .count();
+        let dir_proofs = configs
+            .iter()
+            .filter(|s| !s.path.ends_with(".expect-violation.cfg") && s.text.contains("INVARIANT"))
+            .count();
+        if dir_witnesses == 0 || dir_proofs == 0 {
+            return Err(format!(
+                "{dir} needs a safety config with an INVARIANT and an expect-violation witness"
+            ));
+        }
+        proofs += dir_proofs;
+        witnesses += dir_witnesses;
     }
     // One turn in the shared proof queue for the whole script. Without the wrapper every
     // config queues again, and waits far longer than it runs.
-    let argv = ["verify-scoped", "bash", "scripts/verify-tla.sh", &dir];
+    let mut argv = vec!["verify-scoped", "bash", "scripts/verify-tla.sh"];
+    argv.extend(all.iter().map(|(dir, _)| dir.as_str()));
+    let argv: Vec<&str> = argv;
     let out = c.exec("tla", &c.root, PROOF_LIMIT, &argv)?;
     succeeded(&out, "verify-tla.sh")?;
+    let total: usize = all
+        .iter()
+        .map(|(_, sources)| sources.iter().filter(|s| s.path.ends_with(".cfg")).count())
+        .sum();
     let passed = out.text.lines().filter(|l| l.starts_with("ok ")).count();
     let explored = out
         .text
         .lines()
         .filter(|l| parse::number_before(l, " distinct states found").is_some_and(|n| n > 0))
         .count();
-    if passed != configs.len() || explored < proofs {
+    if passed != total || explored < proofs {
         return Err(format!(
-            "{passed} of {} configs passed, {explored} explored states, see {}",
-            configs.len(),
+            "{passed} of {total} configs passed, {explored} explored states, see {}",
             out.log.display()
         ));
     }
@@ -776,7 +812,8 @@ fn mutants(c: &Change) -> Verdict {
 }
 
 /// The command that mutates a change. Every changed package must be named, or
-/// cargo-mutants falls back to one default package.
+/// cargo-mutants falls back to one default package. It also defaults to one
+/// job, which cannot finish a large change inside the gate's time limit.
 fn mutants_argv(packages: &[String], diff: &str, output: &str) -> Vec<String> {
     let mut argv: Vec<String> = ["cargo", "mutants", "--in-diff", diff]
         .into_iter()
@@ -786,12 +823,15 @@ fn mutants_argv(packages: &[String], diff: &str, output: &str) -> Vec<String> {
         argv.push("-p".to_owned());
         argv.push(package.clone());
     }
+    let jobs = mutant_jobs();
     let fixed = [
         "--output",
         output,
         "--colors",
         "never",
         "--no-shuffle",
+        "--jobs",
+        &jobs,
         "--exclude",
         "**/tests.rs",
         "--exclude",
@@ -811,11 +851,21 @@ fn mutants_argv(packages: &[String], diff: &str, output: &str) -> Vec<String> {
     argv
 }
 
+/// How many mutants to build and test at once. One job per core would crowd out
+/// the other work on the machine, and one job in total is far too slow.
+fn mutant_jobs() -> String {
+    let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
+    (cpus / 4).max(2).to_string()
+}
+
 /// The TLA+ and Veil files of this item.
 fn specification(c: &Change) -> Result<Vec<PathBuf>, String> {
-    let mut sources = Vec::new();
-    walk(&c.root.join(c.tla_dir()?), &mut sources)?;
-    let mut files: Vec<PathBuf> = sources.into_iter().map(|s| PathBuf::from(s.path)).collect();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for dir in c.tla_dirs()? {
+        let mut sources = Vec::new();
+        walk(&c.root.join(&dir), &mut sources)?;
+        files.extend(sources.into_iter().map(|s| PathBuf::from(s.path)));
+    }
     files.push(c.veil_model()?);
     files.sort();
     Ok(files)
@@ -873,6 +923,12 @@ mod tests {
             "mutants in test files are caught by construction"
         );
         assert!(argv.iter().any(|a| a == "**/proofs.rs"), "{argv:?}");
+        let jobs = argv
+            .windows(2)
+            .find(|pair| pair.first().is_some_and(|f| f == "--jobs"))
+            .and_then(|pair| pair.get(1))
+            .and_then(|jobs| jobs.parse::<usize>().ok());
+        assert!(jobs.is_some_and(|n| n >= 2), "{argv:?}");
     }
 
     #[test]
@@ -916,5 +972,52 @@ mod tests {
         let text = "test a::b ... FAILED\ntest c ... ok\ntest result: FAILED. 1 passed; 1 failed; 0 ignored";
         assert_eq!(failed_tests(text).into_iter().collect::<Vec<_>>(), ["a::b"]);
         assert_eq!(passed_tests(text), 1);
+    }
+
+    fn change(id: &str, files: &[&str]) -> Change {
+        Change {
+            id: id.to_owned(),
+            root: PathBuf::from("/nonexistent"),
+            base: "HEAD~1".to_owned(),
+            files: files.iter().map(|f| (*f).to_owned()).collect(),
+            removed: Vec::new(),
+            added: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_touched_tla_area_is_judged() {
+        let c = change(
+            "aiwnetwork03",
+            &[
+                "specs/tla/assessment_wnetwork03/A.tla",
+                "specs/tla/aaa_trivial/Second.tla",
+            ],
+        );
+        let dirs = c.tla_dirs().unwrap_or_default();
+        assert_eq!(
+            dirs,
+            [
+                "specs/tla/aaa_trivial".to_owned(),
+                "specs/tla/assessment_wnetwork03".to_owned()
+            ]
+        );
+        assert!(dirs.len() > 1, "a decoy cannot hide");
+    }
+
+    #[test]
+    fn a_foreign_tla_area_is_rejected() {
+        let c = change("aiwnetwork03", &["specs/tla/aaa_trivial/Second.tla"]);
+        let names = c.area_names();
+        for name in [
+            "aiwnetwork03",
+            "wnetwork03",
+            "assessment_aiwnetwork03",
+            "assessment_wnetwork03",
+        ] {
+            assert!(names.contains(&name.to_owned()), "{name} in {names:?}");
+        }
+        assert!(!names.contains(&"aaa_trivial".to_owned()));
+        assert!(tla(&c).is_err(), "a decoy area is not this item's model");
     }
 }

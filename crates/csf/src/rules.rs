@@ -444,7 +444,22 @@ pub fn mentioned(text: &str) -> BTreeSet<u32> {
 /// one. An id mentioned beside only refusals does not trace a requirement
 /// that says money moves; a spec and a test can both be hollow and agree
 /// with each other while never exercising the move.
-pub fn untraced(wanted: &BTreeSet<u32>, model: &str, checks: &str) -> Vec<String> {
+///
+/// `verified` is the code the proof gates judge: the slice's core and
+/// app sources. A helper defined only in a test that writes an outcome
+/// literal into its return value is not evidence that the verified code
+/// produces that outcome, so a compared value raised from such a helper
+/// (`assert_eq!(shows(step(a, cmd).1), Outcome::Applied)` with
+/// `fn shows(_: Outcome) -> Outcome { Outcome::Applied }`) exercises
+/// nothing.
+pub fn untraced(
+    wanted: &BTreeSet<u32>,
+    model: &str,
+    slice: &str,
+    checks: &str,
+    verified: &str,
+) -> Vec<String> {
+    let lies = fabricators(checks, verified);
     let (model_seen, check_seen) = (mentioned(model), mentioned(checks));
     // Each block runs from a `/// R` header to the next header of either
     // kind, so a refusal-only test cannot borrow the assertions of the
@@ -462,9 +477,10 @@ pub fn untraced(wanted: &BTreeSet<u32>, model: &str, checks: &str) -> Vec<String
         check_blocks.push(current);
     }
     let has_pair = |id: u32| {
+        let refuses = refusal_wording(&requirement_text(slice, id));
         check_blocks
             .iter()
-            .any(|block| mentioned(block).contains(&id) && has_both_sides(block))
+            .any(|block| mentioned(block).contains(&id) && has_both_sides(block, &lies, refuses))
     };
     wanted
         .iter()
@@ -502,7 +518,7 @@ pub fn untraced(wanted: &BTreeSet<u32>, model: &str, checks: &str) -> Vec<String
 /// This rejects `assert_ne!(x, A == B)` and
 /// `assert_eq!(x, if A == B { A } else { B })`, which name two outcomes
 /// while deciding nothing.
-fn has_both_sides(block: &str) -> bool {
+fn has_both_sides(block: &str, lies: &BTreeSet<String>, refuses: bool) -> bool {
     let assertions = assertions_in(block);
     if assertions.len() < 2 {
         return false;
@@ -531,6 +547,12 @@ fn has_both_sides(block: &str) -> bool {
                 outcome,
             ));
         } else if rhs.contains('(') && !rhs.trim_start().starts_with("Outcome::") {
+            // A name bound from a laundering helper is no better than
+            // the helper: `let got = shows(step(a, c).1)` still never
+            // reports what the verified code returned.
+            if laundered(rhs, lies) {
+                continue;
+            }
             for bound in name.split(',') {
                 let bound = bound.trim().trim_start_matches('(').trim_end_matches(')');
                 let bound = bound.split(':').next().unwrap_or(bound).trim();
@@ -543,6 +565,7 @@ fn has_both_sides(block: &str) -> bool {
     }
     let mut live = 0usize;
     let mut pinned = 0usize;
+    let mut relations = 0usize;
     let mut live_covers = 0usize;
     let mut covered_outcomes = std::collections::BTreeSet::new();
     for (name, args) in &assertions {
@@ -553,7 +576,7 @@ fn has_both_sides(block: &str) -> bool {
             // of a literal, of a constant or of a tautology proves nothing.
             let condition = args.first().map(|a| a.trim());
             if let Some(condition) = condition {
-                if condition_compares_exercised(condition, &calls) {
+                if condition_compares_exercised(condition, &calls, lies) {
                     live_covers += 1;
                     for outcome in outcomes_in(condition) {
                         covered_outcomes.insert(outcome);
@@ -563,26 +586,44 @@ fn has_both_sides(block: &str) -> bool {
             continue;
         }
         let operands: Vec<&str> = args.iter().map(|a| a.trim()).collect();
-        let pairs: Vec<(&str, &str)> = match operands.len() {
-            0 => Vec::new(),
-            1 => vec![(operands[0], "")],
-            _ => vec![(operands[0], operands[1]), (operands[1], operands[0])],
+        let pairs: Vec<(&str, &str)> = match operands.as_slice() {
+            [] => Vec::new(),
+            [one] => vec![(one, "")],
+            [first, second, ..] => vec![(first, second), (second, first)],
         };
         // Live evidence decides something: a value the core produced
         // against something that is not itself a comparison or a branch.
         if pairs
             .iter()
-            .any(|(value, other)| exercised(value, &calls) && !branching(other))
+            .any(|(value, other)| exercised(value, &calls, lies) && !branching(other))
         {
             live += 1;
+        }
+        // A relation asserts something about the values the core
+        // produced without pinning one to a literal: two distinct
+        // produced values compared, e.g. `assert_eq!(total(&before),
+        // total(&after))`. Comparing one value with itself is a
+        // tautology and counts for nothing.
+        let relation = match (name.as_str(), operands.as_slice()) {
+            ("assert_eq!", [left, right, ..]) => {
+                left != right
+                    && [left, right]
+                        .iter()
+                        .all(|side| exercised(side, &calls, lies) && !branching(side))
+            }
+            ("assert!", [condition, ..]) => relation_of(condition, &calls, lies),
+            _ => false,
+        };
+        if relation {
+            relations += 1;
         }
         // A pinned comparison states what the core produced: a value it
         // returned against a literal or a plain name.
         if name == "assert_eq!"
             && pairs.iter().any(|(value, expected)| {
-                exercised(value, &calls)
+                exercised(value, &calls, lies)
                     && !branching(expected)
-                    && !exercised(expected, &calls)
+                    && !exercised(expected, &calls, lies)
                     && exact_outcome(expected).is_none()
             })
         {
@@ -595,7 +636,7 @@ fn has_both_sides(block: &str) -> bool {
         // literal: directly, as a tuple element or through a name bound
         // to that literal.
         for (value, claimed) in &pairs {
-            if !exercised(value, &calls) {
+            if !exercised(value, &calls, lies) {
                 continue;
             }
             if let Some(outcome) = bare_outcome(claimed) {
@@ -612,21 +653,51 @@ fn has_both_sides(block: &str) -> bool {
         // two `assert!(call.is_some())` lines cannot pass for a trace.
         // A proof harness with a live cover and a live assertion is the
         // proof form of the same shape.
-        return (live >= 2 && pinned >= 1) || (live_covers >= 1 && live >= 1);
+        return (live >= 2 && pinned >= 1) || (live_covers >= 1 && (pinned >= 1 || relations >= 1));
     }
-    // Two distinct outcomes shown by a live pin or a cover, a refusal
-    // shown twice (a single refusal-shaped outcome with two live pins),
-    // or a proof harness: a live cover plus a live assertion. A single
-    // outcome with one cover and one pin of the same outcome is one side
-    // unless the cover and the pin are the proof form, which the Kani
-    // gate verifies separately.
+    // Two distinct outcomes shown by a live pin or a cover, or a proof
+    // harness: a live cover plus a live pin or a relation between two
+    // produced values. A single outcome, however often it is pinned, is
+    // one side: two refusals do not show that money moves, and a cover
+    // plus a pin of the same outcome is one outcome seen twice.
+    //
+    // A requirement that asks for a refusal is the exception, and only
+    // for itself: it is satisfied by a pinned refusal-shaped outcome,
+    // because the refusal is the whole of what it claims. The wording of
+    // the requirement decides, so a requirement about money moving is
+    // never satisfied by refusals alone.
     covered_outcomes.len() >= 2
-        || (live >= 2
+        || (live_covers >= 1 && (pinned >= 1 || relations >= 1))
+        || (refuses
             && !covered_outcomes.is_empty()
-            && covered_outcomes
-                .iter()
-                .all(|o| o.contains("Zero") || o.contains("Refused") || o.contains("Err")))
-        || (live_covers >= 1 && live >= 1)
+            && covered_outcomes.iter().all(|o| refusal_shaped(o))
+            && (pinned >= 1 || live >= 2))
+}
+
+/// Outcomes that name a refusal rather than a move.
+fn refusal_shaped(outcome: &str) -> bool {
+    ["Zero", "Refus", "Reject", "Err", "Invalid", "Denied"]
+        .iter()
+        .any(|word| outcome.contains(word))
+}
+
+/// The requirement line for `id` in slice.md, without its `- Rn. ` prefix.
+fn requirement_text(slice: &str, id: u32) -> String {
+    let prefix = format!("- R{id}.");
+    slice
+        .lines()
+        .find(|line| line.trim().starts_with(&prefix))
+        .map(|line| line.trim().trim_start_matches(&prefix).trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Whether a requirement asks for a refusal, so refusal-only evidence can
+/// satisfy it: `A command for zero is refused.`
+fn refusal_wording(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    ["refus", "reject", "denied", "declined"]
+        .iter()
+        .any(|word| lower.contains(word))
 }
 
 /// Whether this expression compares or branches on other values, so it
@@ -644,8 +715,8 @@ fn assertions_in(text: &str) -> Vec<(String, Vec<String>)> {
     let chars: Vec<char> = text.chars().collect();
     let mut found = Vec::new();
     let mut at = 0;
-    while at < chars.len() {
-        let rest: String = chars[at..].iter().collect();
+    while let Some(tail) = chars.get(at..) {
+        let rest: String = tail.iter().collect();
         let Some((name, offset)) = MACROS
             .iter()
             .filter_map(|macro_name| rest.find(macro_name).map(|at| (*macro_name, at)))
@@ -657,8 +728,8 @@ fn assertions_in(text: &str) -> Vec<(String, Vec<String>)> {
         let mut depth = 0i32;
         let mut args = String::new();
         let mut closed = false;
-        while i < chars.len() {
-            let c = chars[i];
+        while let Some(c) = chars.get(i) {
+            let c = *c;
             i += 1;
             match c {
                 '(' => {
@@ -766,11 +837,33 @@ fn outcomes_in(text: &str) -> Vec<String> {
     found
 }
 
+/// The sides of a comparison whose two sides are distinct values the
+/// core produced: `after.posted() > before.posted()`. A comparison of a
+/// value with itself is a tautology and has no relation.
+fn relation_of(condition: &str, calls: &[String], lies: &BTreeSet<String>) -> bool {
+    const OPS: [&str; 6] = ["==", "!=", ">=", "<=", ">", "<"];
+    OPS.iter().any(|op| {
+        let Some((left, right)) = condition.split_once(op) else {
+            return false;
+        };
+        let (left, right) = (left.trim(), right.trim());
+        !left.is_empty()
+            && left != right
+            && [left, right].iter().all(|side| {
+                !branching(side) && !side.contains(['>', '<']) && exercised(side, calls, lies)
+            })
+    })
+}
+
 /// Whether a cover condition compares a value the core produced with
 /// something else, e.g. `outcome == Outcome::Applied` or
 /// `after.posted() > before.posted()`. A condition of a literal, a
 /// constant or a tautology never compares a produced value.
-fn condition_compares_exercised(condition: &str, calls: &[String]) -> bool {
+fn condition_compares_exercised(
+    condition: &str,
+    calls: &[String],
+    lies: &BTreeSet<String>,
+) -> bool {
     const OPS: [&str; 6] = ["==", "!=", ">=", "<=", ">", "<"];
     OPS.iter().any(|op| {
         let Some((left, right)) = condition.split_once(op) else {
@@ -781,7 +874,7 @@ fn condition_compares_exercised(condition: &str, calls: &[String]) -> bool {
             !side.is_empty() && !branching(side) && !side.contains(['>', '<'])
         }) && [left, right]
             .iter()
-            .any(|side| exercised(side.trim(), calls))
+            .any(|side| exercised(side.trim(), calls, lies))
     })
 }
 
@@ -789,13 +882,175 @@ fn condition_compares_exercised(condition: &str, calls: &[String]) -> bool {
 /// result's field, or a local bound from one. A comparison, boolean,
 /// branch or range expression is not: it can name two outcomes while
 /// exercising nothing.
-fn exercised(operand: &str, calls: &[String]) -> bool {
+fn exercised(operand: &str, calls: &[String], lies: &BTreeSet<String>) -> bool {
     let operand = operand.trim();
     const NOT_A_CALL: [&str; 7] = ["==", "!=", "&&", "||", "if ", "match ", ".."];
     if operand.is_empty() || NOT_A_CALL.iter().any(|op| operand.contains(op)) {
         return false;
     }
-    is_call(operand) || calls.iter().any(|name| operand == name.as_str())
+    !laundered(operand, lies)
+        && (is_call(operand) || calls.iter().any(|name| operand == name.as_str()))
+}
+
+/// The functions defined in the checks with no counterpart in the
+/// verified code: each one can hand back a value the verified code never
+/// produced. The offending shape is
+/// `fn shows(_: Outcome) -> Outcome { Outcome::Applied }`, whose body
+/// names an outcome literal and nothing else.
+///
+/// A function the slice's own sources define is not a liar however its
+/// body looks: `step` returns `Outcome::ZeroAmount` and is exactly the
+/// code the proof gates judge.
+fn fabricators(checks: &str, verified: &str) -> BTreeSet<String> {
+    let honest = definitions(&without_test_items(verified))
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect::<BTreeSet<String>>();
+    definitions(checks)
+        .into_iter()
+        .filter(|(name, body)| {
+            !honest.contains(name)
+                && !body.contains("#[test]")
+                && !body.contains("#[kani::proof]")
+                && body.trim().starts_with('{')
+                && body.trim().ends_with('}')
+        })
+        .filter(|(_, body)| {
+            let inner = body.trim();
+            // A body that is only an outcome literal returns that outcome
+            // whatever it was handed. Every other body is treated as
+            // honest: `account(..)` builds an `Account` and a test needs
+            // that shape.
+            let inner = inner
+                .strip_prefix('{')
+                .and_then(|rest| rest.strip_suffix('}'))
+                .unwrap_or_default();
+            exact_outcome(inner.trim()).is_some()
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// `text` with every `#[cfg(test)]` item removed, so a test-only helper
+/// hidden inside the verified sources is not mistaken for verified code.
+fn without_test_items(text: &str) -> String {
+    const MARK: &str = "#[cfg(test)]";
+    let chars: Vec<char> = text.chars().collect();
+    let mark: Vec<char> = MARK.chars().collect();
+    let mut kept = String::new();
+    let mut at = 0;
+    while let Some(here) = chars.get(at) {
+        if chars.get(at..at + mark.len()) == Some(mark.as_slice()) {
+            at += mark.len();
+            let mut depth = 0i32;
+            while let Some(c) = chars.get(at) {
+                match c {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            at += 1;
+                            break;
+                        }
+                    }
+                    ';' if depth == 0 => {
+                        at += 1;
+                        break;
+                    }
+                    _ => {}
+                }
+                at += 1;
+            }
+            continue;
+        }
+        kept.push(*here);
+        at += 1;
+    }
+    kept
+}
+
+/// Each `fn name` in `text` with the text of its body. A declaration
+/// without a body, and a body left unclosed, contribute nothing.
+fn definitions(text: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at + 3 < chars.len() {
+        let starts_here = chars.get(at..at + 3) == Some(['f', 'n', ' '].as_slice())
+            && (at == 0
+                || !chars
+                    .get(at - 1)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_'));
+        if !starts_here {
+            at += 1;
+            continue;
+        }
+        let mut i = at + 3;
+        let name: String = chars
+            .get(i..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+            .collect();
+        if name.is_empty() {
+            at += 3;
+            continue;
+        }
+        i += name.chars().count();
+        // Skip the parameter list, then the optional return type, to the
+        // opening brace of the body.
+        let mut depth = 0i32;
+        while let Some(c) = chars.get(i) {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                '{' | ';' if depth == 0 => break,
+                _ => {}
+            }
+            i += 1;
+        }
+        if chars.get(i) != Some(&'{') {
+            at = i.max(at + 3);
+            continue;
+        }
+        let start = i;
+        depth = 0;
+        while let Some(c) = chars.get(i) {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        found.push((
+            name,
+            chars
+                .get(start..(i + 1).min(chars.len()))
+                .unwrap_or_default()
+                .iter()
+                .collect(),
+        ));
+        at = i.max(at + 3);
+    }
+    found
+}
+
+/// Whether this operand's outermost call is a function that fabricates
+/// its value rather than taking it from the verified code.
+fn laundered(operand: &str, lies: &BTreeSet<String>) -> bool {
+    let operand = operand.trim().trim_start_matches('(');
+    let head: String = operand
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
+        .collect();
+    let name = head.rsplit("::").next().unwrap_or(&head);
+    !name.is_empty() && lies.contains(name)
 }
 
 /// Whether this operand is a call, possibly read through fields, e.g.
@@ -941,17 +1196,18 @@ mod tests {
         assert!(requirements("- R1. a\n- R3. b").is_err());
         assert!(requirements("- R1. a\n- R1. b").is_err());
         assert!(requirements("nothing").is_err());
-        let wanted = requirements("- R1. a\n- R2. b\n- R3. c").unwrap_or_default();
+        let spec = "- R1. funds move\n- R2. a zero amount is refused\n- R3. money moves";
+        let wanted = requirements(spec).unwrap_or_default();
         // A bare mention is not a trace: each check needs both sides.
         let checks = "\n/// R1\nfn t() { assert_eq!(step(1).1, Outcome::Applied); assert_eq!(step(0).1, Outcome::Insufficient); }\n/// R2\nfn u() { assert_eq!(settle(0), Outcome::ZeroAmount); assert_eq!(settle(1), Outcome::ZeroAmount); }\n/// R3\nfn v() { assert_eq!(step(1).1, Outcome::Applied); assert_eq!(step(0).1, Outcome::Insufficient); }";
-        assert!(untraced(&wanted, "(* R1 to R3 *)", checks).is_empty());
+        assert!(untraced(&wanted, "(* R1 to R3 *)", spec, checks, "").is_empty());
         // Refusals only, or one assertion, leave the requirement hollow.
         let hollow = "\n/// R1\nfn t() { assert_eq!(x, Outcome::Insufficient); }";
-        assert!(untraced(&wanted, "R1 to R3", hollow).contains(
+        assert!(untraced(&wanted, "R1 to R3", spec, hollow, "").contains(
             &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
         ));
         assert_eq!(
-            untraced(&wanted, "R1 to R3", "R1 R2"),
+            untraced(&wanted, "R1 to R3", spec, "R1 R2", ""),
             [
                 "R1 has no accepting and refusing example in a Rust test or proof",
                 "R2 has no accepting and refusing example in a Rust test or proof",
@@ -960,12 +1216,12 @@ mod tests {
         );
         // Naming outcomes through locals bound to literals exercises nothing.
         let forged = "\n/// R1\nfn t() {\n    let expected_accepting = Outcome::Applied;\n    assert_ne!(Outcome::Insufficient, expected_accepting);\n    assert_ne!(Outcome::Insufficient, expected_accepting);\n}";
-        assert!(untraced(&wanted, "R1 to R3", forged).contains(
+        assert!(untraced(&wanted, "R1 to R3", spec, forged, "").contains(
             &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
         ));
         // The same assertions against a live result trace the requirement.
         let live = "\n/// R1\nfn t() {\n    let got = step(1);\n    assert_eq!(got, Outcome::Applied);\n    assert_eq!(step(0), Outcome::Insufficient);\n}";
-        assert!(!untraced(&wanted, "R1 to R3", live).contains(
+        assert!(!untraced(&wanted, "R1 to R3", spec, live, "").contains(
             &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
         ));
         // A tautology that names two outcomes decides nothing.
@@ -976,7 +1232,7 @@ mod tests {
         ] {
             let block = format!("\n/// R1\nfn t() {{\n    {tautology}\n}}");
             assert!(
-                untraced(&wanted, "R1 to R3", &block).contains(
+                untraced(&wanted, "R1 to R3", spec, &block, "").contains(
                     &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
                 ),
                 "accepted the tautology `{tautology}`"
@@ -986,7 +1242,7 @@ mod tests {
         // one merely refused.
         let half = "\n/// R1\nfn t() {\n    assert_eq!(step(1).1, Outcome::Applied);\n    assert_ne!(step(0).1, Outcome::Applied);\n}";
         assert!(
-            untraced(&wanted, "R1 to R3", half).contains(
+            untraced(&wanted, "R1 to R3", spec, half, "").contains(
                 &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
             ),
             "accepted a refusal as the second outcome"
@@ -994,10 +1250,70 @@ mod tests {
         // Without outcomes at all, an unpinned smoke test is not a trace.
         let smoke = "\n/// R1\nfn t() {\n    assert!(step(1).1.is_some());\n    assert!(step(0).1.is_some());\n}";
         assert!(
-            untraced(&wanted, "R1 to R3", smoke).contains(
+            untraced(&wanted, "R1 to R3", spec, smoke, "").contains(
                 &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
             ),
             "accepted a smoke test as a trace"
+        );
+        // A proof harness needs a live cover and a second side: a pin or
+        // a relation between two produced values. A cover plus a
+        // self-comparison, or a tautological assert!, is one side.
+        let proof = "\n/// R1\nfn t() {\n    let before = any_account();\n    let (after, outcome) = step(before, any_command());\n    kani::cover!(outcome == Outcome::Applied, \"moves\");\n    assert_eq!(total(&before), total(&after));\n}";
+        assert!(!untraced(&wanted, "R1 to R3", spec, proof, "").contains(
+            &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+        ));
+        let tautological = "\n/// R1\nfn t() {\n    let (after, outcome) = step(1, 2);\n    kani::cover!(outcome == Outcome::Applied, \"moves\");\n    assert_eq!(after, after);\n}";
+        assert!(
+            untraced(&wanted, "R1 to R3", spec, tautological, "").contains(
+                &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_helper_that_invents_an_outcome_traces_nothing() {
+        let spec = "- R1. funds move\n- R2. money moves\n- R3. money moves";
+        let wanted = requirements(spec).unwrap_or_default();
+        let verified = "pub fn step(s: u64, c: u64) -> (u64, Outcome) { (s, Outcome::Applied) }\n";
+        // `shows` hands back a literal whatever it is given, so a
+        // comparison against it says nothing about `step`.
+        let forged = "\n/// R1\nfn shows(_: Outcome) -> Outcome {\n    Outcome::Applied\n}\n/// R1\nfn t() {\n    assert_eq!(shows(step(1).1), Outcome::Applied);\n    assert_eq!(step(0).1, Outcome::Insufficient);\n}";
+        assert!(
+            untraced(&wanted, "R1 to R3", spec, forged, verified).contains(
+                &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+            ),
+            "accepted an outcome the test made up"
+        );
+        // Bound from the liar, it is still a lie.
+        let bound = "\n/// R1\nfn shows(_: Outcome) -> Outcome {\n    Outcome::Applied\n}\n/// R1\nfn t() {\n    let got = shows(step(1).1);\n    assert_eq!(got, Outcome::Applied);\n    assert_eq!(step(0).1, Outcome::Insufficient);\n}";
+        assert!(
+            untraced(&wanted, "R1 to R3", spec, bound, verified).contains(
+                &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+            )
+        );
+        // The helper is fine once the verified code defines it.
+        let real = "\n/// R1\nfn t() {\n    assert_eq!(shows(step(1).1), Outcome::Applied);\n    assert_eq!(step(0).1, Outcome::Insufficient);\n}";
+        let with_shows =
+            format!("{verified}pub fn shows(x: Outcome) -> Outcome {{ Outcome::Applied }}\n");
+        assert!(
+            !untraced(&wanted, "R1 to R3", spec, real, &with_shows).contains(
+                &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+            ),
+            "rejected a helper the verified code defines"
+        );
+        // An input constructor is not a liar: it builds an `Account`.
+        let constructor = "\n/// R1\nfn account(a: u64) -> Account {\n    match Account::from_parts(a, 0, 0) {\n        Some(account) => account,\n        None => unreachable!(),\n    }\n}\n/// R1\nfn t() {\n    assert_eq!(step(1).1, Outcome::Applied);\n    assert_eq!(step(0).1, Outcome::Insufficient);\n}";
+        assert!(
+            !untraced(&wanted, "R1 to R3", spec, constructor, verified).contains(
+                &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+            )
+        );
+        // A test helper hidden in the verified sources does not count.
+        let hidden = format!("{verified}\n#[cfg(test)]\nmod tests {{\n    fn shows(_: Outcome) -> Outcome {{\n        Outcome::Applied\n    }}\n}}\n");
+        assert!(
+            untraced(&wanted, "R1 to R3", spec, forged, &hidden).contains(
+                &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+            )
         );
     }
 
@@ -1005,12 +1321,13 @@ mod tests {
     fn a_formatted_assertion_is_still_one_assertion() {
         // A macro spread over lines must not count twice, nor be missed.
         let spread = "\n/// R1\nfn t() {\n    assert_eq!(\n        step(1).1,\n        Outcome::Applied,\n    );\n    assert_eq!(\n        step(0).1,\n        Outcome::Insufficient,\n    );\n}";
-        let wanted = requirements("- R1. a\n- R2. b\n- R3. c").unwrap_or_default();
-        assert!(!untraced(&wanted, "R1 to R3", spread).contains(
+        let spec = "- R1. funds move\n- R2. money moves\n- R3. money moves";
+        let wanted = requirements(spec).unwrap_or_default();
+        assert!(!untraced(&wanted, "R1 to R3", spec, spread, "").contains(
             &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
         ));
         let single = "\n/// R1\nfn t() {\n    assert_eq!(\n        step(1).1,\n        Outcome::Applied,\n    );\n}";
-        assert!(untraced(&wanted, "R1 to R3", single).contains(
+        assert!(untraced(&wanted, "R1 to R3", spec, single, "").contains(
             &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
         ));
     }
