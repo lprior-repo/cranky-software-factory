@@ -25,6 +25,7 @@ const CORE: &str = "slices/holds/core/src/lib.rs";
 const GUARDS: &str = "slices/holds/core/src/guards.rs";
 const PROOFS: &str = "slices/holds/core/src/proofs.rs";
 const BEHAVIOUR: &str = "slices/holds/core/tests/behaviour.rs";
+const FLUX: &str = "slices/holds/flux/src/lib.rs";
 const APP: &str = "slices/holds/app/src/lib.rs";
 const RETRY: &str = "slices/holds/app/tests/retry.rs";
 const SPEC: &str = "slices/holds/tla/Spec.tla";
@@ -226,7 +227,7 @@ const RUNS: [Defect; 8] = [
     },
 ];
 
-const PROOFS_SEEDED: [Defect; 20] = [
+const PROOFS_SEEDED: [Defect; 24] = [
     Defect {
         gate: "veil",
         name: "conservation drops a term",
@@ -310,12 +311,30 @@ const PROOFS_SEEDED: [Defect; 20] = [
     },
     Defect {
         gate: "flux",
-        name: "signature no longer says how much",
+        name: "take no longer says how much",
         file: GUARDS,
         from: "Option<u64[a - b]>[b <= a]",
         to: "Option<u64>[b <= a]",
         verdict: "flux failed",
-        log: Some(("flux", "refinement type error")),
+        log: Some(("flux", "must_be_two(guards::take(5, 3))")),
+    },
+    Defect {
+        gate: "flux",
+        name: "give no longer says how much",
+        file: GUARDS,
+        from: "Option<u64[a + b]>[a + b <= u64::MAX]",
+        to: "Option<u64>[a + b <= u64::MAX]",
+        verdict: "flux failed",
+        log: Some(("flux", "must_be_eight(guards::give(5, 3))")),
+    },
+    Defect {
+        gate: "flux",
+        name: "a guard with no should_fail call",
+        file: FLUX,
+        from: "#[flux_rs::should_fail]\npub fn cannot_overflow() {\n    must_hold(guards::give(u64::MAX, 1).is_some());",
+        to: "#[flux_rs::should_fail]\npub fn cannot_overflow() {\n    must_hold(false);",
+        verdict: "an accepted and a should_fail call of: give",
+        log: None,
     },
     Defect {
         gate: "verus",
@@ -355,11 +374,11 @@ const PROOFS_SEEDED: [Defect; 20] = [
     },
     Defect {
         gate: "kani",
-        name: "no covers left",
+        name: "a harness loses its cover",
         file: PROOFS,
-        from: "    kani::cover!(outcome == Outcome::Applied, \"some command applies\");\n    kani::cover!(outcome == Outcome::Insufficient, \"some command is refused\");\n",
+        from: "    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n",
         to: "",
-        verdict: "no kani::cover ran",
+        verdict: "no kani::cover after the last assumption in: funds_are_conserved",
         log: None,
     },
     Defect {
@@ -368,16 +387,34 @@ const PROOFS_SEEDED: [Defect; 20] = [
         file: PROOFS,
         from: "kani::assume(account.is_some());",
         to: "kani::assume(account.is_some() && account.is_none());",
-        verdict: "a kani::cover is unreachable",
+        verdict: "is unreachable",
         log: None,
     },
     Defect {
         gate: "kani",
-        name: "impossible inputs in a harness without a cover",
+        name: "impossible inputs in one harness",
         file: PROOFS,
         from: "fn funds_are_conserved() {\n    let before = any_account();",
         to: "fn funds_are_conserved() {\n    let before = any_account();\n    kani::assume(before.posted() > before.posted());",
-        verdict: "cover",
+        verdict: "a kani::cover in proofs::funds_are_conserved is unreachable",
+        log: None,
+    },
+    Defect {
+        gate: "kani",
+        name: "a cover above an impossible assumption",
+        file: PROOFS,
+        from: "    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n",
+        to: "    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n    kani::assume(before.posted() > before.posted());\n",
+        verdict: "no kani::cover after the last assumption in: funds_are_conserved",
+        log: None,
+    },
+    Defect {
+        gate: "kani",
+        name: "a cover above a helper that assumes the impossible",
+        file: PROOFS,
+        from: "/// R1\n#[kani::proof]\nfn funds_are_conserved() {\n    let before = any_account();\n    let (after, outcome) = step(before, any_command());\n    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n",
+        to: "fn narrow(s: &Account) {\n    kani::assume(s.posted() > s.posted());\n}\n\n/// R1\n#[kani::proof]\nfn funds_are_conserved() {\n    let before = any_account();\n    let (after, outcome) = step(before, any_command());\n    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n    narrow(&before);\n",
+        verdict: "funds_are_conserved",
         log: None,
     },
     Defect {
@@ -429,8 +466,16 @@ impl Bench {
             make(&bench.home.join(dir))?;
         }
         // Another build may replace the shared binary while a proof waits in the queue.
-        let built = Path::new(env!("CARGO_BIN_EXE_csf"));
-        fs::copy(built, bench.home.join("csf")).map_err(explain(built))?;
+        // `cp` writes the copy: a descriptor open here could leak into another test's
+        // child, and then Linux refuses to run the file.
+        let copied = output(
+            Command::new("cp")
+                .arg(env!("CARGO_BIN_EXE_csf"))
+                .arg(bench.home.join("csf")),
+        )?;
+        if !copied.status.success() {
+            return Err(format!("cannot copy csf: {copied:?}"));
+        }
         Ok(bench)
     }
 
@@ -529,7 +574,7 @@ fn copy(from: &Path, to: &Path) -> Checked {
 }
 
 fn output(command: &mut Command) -> Checked<Output> {
-    command.output().map_err(|e| format!("csf: {e}"))
+    command.output().map_err(|e| format!("{command:?}: {e}"))
 }
 
 fn stdout(output: &Output) -> String {
