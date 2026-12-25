@@ -1,0 +1,288 @@
+// One slice of work to verified Rust.
+//
+// Only `certify` leads to exit, and only when `csf certify` exits 0. Reviewers
+// can send work back but cannot pass it. Running out of max_visits fails the run.
+//
+// `spec_gate` records the git tree it accepted. Every later gate compares against
+// that tree, so an agent cannot edit the specification, the lints, the simulator
+// or another slice to get through.
+digraph VerifiedSlice {
+    graph [
+        goal="Take the slice {{ inputs.slice }} (slices/{{ inputs.slice }}/slice.md) to a verified Rust implementation that passes: csf certify {{ inputs.slice }}",
+        rankdir=LR,
+        default_fidelity="compact",
+        // Proof commands wait in a machine-wide queue and the GPUs are shared.
+        stall_timeout="6h",
+        // The same gate may fail many times on the way. max_visits bounds the loops.
+        loop_restart_signature_limit=100,
+        max_node_visits=40,
+        model_stylesheet="
+            *       { provider: gpu5090; model: glimmer-5090; reasoning_effort: high; }
+            .review { provider: gpu3090; model: glimmer-3090; reasoning_effort: high; }
+        "
+    ]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    preflight [
+        label="Preflight",
+        shape=parallelogram,
+        timeout="15m",
+        max_retries=0,
+        on_failure="exit",
+        output_schema="routing",
+        script="set -u
+S={{ inputs.slice }}
+R={{ inputs.reference }}
+bad=0
+miss() { echo \"MISSING: $1\"; bad=1; }
+case \"$S\" in ''|*[!a-z0-9-]*) echo 'bad slice name'; exit 1;; esac
+for t in csf git python3 timeout java tlc lake verus cargo cargo-kani cargo-flux cargo-mutants; do
+  command -v \"$t\" >/dev/null || miss \"$t is not on PATH\"
+done
+# cargo kani and cargo flux would wait in the proof queue just to print a version.
+for t in fuzz clippy fmt; do
+  cargo \"$t\" --version >/dev/null 2>&1 || miss \"cargo $t\"
+done
+cargo +nightly --version >/dev/null 2>&1 || miss 'nightly toolchain'
+test -d \"${VEIL_HOME:-$HOME/.local/share/veil}\" || miss 'Veil checkout (VEIL_HOME)'
+test -d \"$R/slices\" || miss \"reference project $R\"
+test -f Cargo.toml || miss 'Cargo.toml: start the run from the project root'
+git cat-file -e \"HEAD:slices/$S/slice.md\" 2>/dev/null || miss \"slices/$S/slice.md in the committed HEAD\"
+grep -Eq '^ *- R1[.]' \"slices/$S/slice.md\" 2>/dev/null || miss 'requirements written as: - R1. text'
+git check-ignore -q .csf/x && git check-ignore -q target/x || miss '.csf/ and target/ in .gitignore'
+test \"$bad\" = 0 || exit 1
+echo '{\"context_updates\":{\"base_tree\":\"'\"$(git rev-parse 'HEAD^{tree}')\"'\"}}'"
+    ]
+
+    write_spec [
+        label="Write TLA+ and Veil Spec",
+        timeout="6h",
+        max_retries=1,
+        prompt="@prompts/spec.md"
+    ]
+
+    spec_gate [
+        label="csf spec",
+        shape=parallelogram,
+        timeout="6h",
+        max_retries=0,
+        max_visits=20,
+        stdin_source="context.base_tree",
+        output_schema="routing",
+        script="set -eu
+S={{ inputs.slice }}
+BASE=$(cat)
+test -n \"$BASE\"
+git add -A
+git diff --cached --exit-code --stat \"$BASE\" -- . \":(exclude)slices/$S\" ':(exclude)Cargo.lock' || {
+  echo \"SEAL BROKEN: only slices/$S/ may change. Restore with: git checkout $BASE -- PATH (git rm files you added).\"; exit 1; }
+git diff --cached --exit-code --stat \"$BASE\" -- \"slices/$S/slice.md\" || {
+  echo \"SEAL BROKEN: slice.md belongs to the user. Restore with: git checkout $BASE -- slices/$S/slice.md\"; exit 1; }
+TREE=$(git write-tree)
+csf spec \"$S\" 2>&1
+echo '{\"context_updates\":{\"spec_tree\":\"'\"$TREE\"'\"}}'"
+    ]
+
+    fix_spec [
+        label="Fix Spec",
+        timeout="6h",
+        max_retries=1,
+        max_visits=19,
+        prompt="@prompts/fix-spec.md"
+    ]
+
+    // truncate: the reviewer sees the files, not the author's account of them.
+    review_spec [
+        label="Independent Spec Review",
+        class="review",
+        fidelity="truncate",
+        timeout="4h",
+        max_retries=2,
+        max_visits=8,
+        output_schema="routing",
+        output_retries=3,
+        prompt="@prompts/review-spec.md"
+    ]
+
+    // Reviewers can write. Whatever they touched is put back to what the gate accepted.
+    restore_spec [
+        label="Restore Reviewed Spec",
+        shape=parallelogram,
+        timeout="10m",
+        max_retries=0,
+        on_failure="exit",
+        stdin_source="context.spec_tree",
+        script="set -eu
+TREE=$(cat)
+test -n \"$TREE\"
+git add -A
+git read-tree --reset -u \"$TREE\"
+echo \"restored $TREE\""
+    ]
+
+    freeze [
+        label="csf freeze",
+        shape=parallelogram,
+        timeout="10m",
+        max_retries=0,
+        max_visits=1,
+        on_failure="exit",
+        script="csf freeze {{ inputs.slice }} 2>&1"
+    ]
+
+    implement [
+        label="Implement Core and Proofs",
+        timeout="8h",
+        max_retries=1,
+        prompt="@prompts/implement.md"
+    ]
+
+    verify [
+        label="csf verify",
+        shape=parallelogram,
+        timeout="14h",
+        max_retries=0,
+        max_visits=30,
+        stdin_source="context.spec_tree",
+        output_schema="routing",
+        script="set -eu
+S={{ inputs.slice }}
+SPEC=$(cat)
+test -n \"$SPEC\"
+git add -A
+git diff --cached --exit-code --stat \"$SPEC\" -- . \":(exclude)slices/$S\" ':(exclude)Cargo.lock' || {
+  echo \"SEAL BROKEN: only slices/$S/ may change. Restore with: git checkout $SPEC -- PATH (git rm files you added).\"; exit 1; }
+git diff --cached --exit-code --stat \"$SPEC\" -- \"slices/$S/slice.md\" \"slices/$S/tla\" \"slices/$S/veil\" \":(exclude,glob)slices/$S/tla/**/*_TTrace_*\" || {
+  echo \"SEAL BROKEN: the specification is frozen. Restore with: git checkout $SPEC -- PATH (git rm files you added).\"; exit 1; }
+TREE=$(git write-tree)
+csf verify \"$S\" 2>&1
+echo '{\"context_updates\":{\"verified_tree\":\"'\"$TREE\"'\"}}'"
+    ]
+
+    fix [
+        label="Fix",
+        timeout="8h",
+        max_retries=1,
+        max_visits=29,
+        prompt="@prompts/fix.md"
+    ]
+
+    reviews [label="Review", shape=component, max_parallel=2, max_visits=10]
+
+    red_team [
+        label="Red Team",
+        class="review",
+        fidelity="truncate",
+        timeout="4h",
+        max_retries=2,
+        output_schema="routing",
+        output_retries=3,
+        prompt="@prompts/red-team.md"
+    ]
+
+    judge [
+        label="Judge",
+        class="review",
+        fidelity="truncate",
+        timeout="4h",
+        max_retries=2,
+        output_schema="routing",
+        output_retries=3,
+        prompt="@prompts/judge.md"
+    ]
+
+    joined [label="Both Done", shape=tripleoctagon]
+
+    restore [
+        label="Restore Verified Tree",
+        shape=parallelogram,
+        timeout="10m",
+        max_retries=0,
+        on_failure="exit",
+        stdin_source="context.verified_tree",
+        script="set -eu
+TREE=$(cat)
+test -n \"$TREE\"
+git add -A
+git read-tree --reset -u \"$TREE\"
+echo \"restored $TREE\""
+    ]
+
+    // Fails closed: only an explicit `satisfied` from both goes forward.
+    tally [
+        label="Tally Verdicts",
+        shape=parallelogram,
+        language="python",
+        timeout="5m",
+        max_retries=0,
+        stdin_source="context.parallel.results",
+        output_schema="routing",
+        script="import json, sys
+
+results = {r.get('id'): r for r in json.load(sys.stdin)}
+verdicts = []
+for who in ('red_team', 'judge'):
+    result = results.get(who) or {}
+    said = result.get('context_updates') or {}
+    verdict = said.get(who + '_verdict')
+    if result.get('status') != 'succeeded' or verdict not in ('satisfied', 'rejected'):
+        verdict = 'missing'
+    verdicts.append(verdict)
+    print('## ' + who + ': ' + verdict)
+    print(said.get(who + '_findings') or '(no findings)')
+
+overall = next((v for v in ('rejected', 'missing') if v in verdicts), 'satisfied')
+print(json.dumps({'context_updates': {'review_verdict': overall}}))
+"
+    ]
+
+    certify [
+        label="csf certify",
+        shape=parallelogram,
+        timeout="15h",
+        max_retries=0,
+        max_visits=6,
+        goal_gate=true,
+        retry_target="fix",
+        stdin_source="context.spec_tree",
+        script="set -eu
+S={{ inputs.slice }}
+SPEC=$(cat)
+test -n \"$SPEC\"
+git add -A
+git diff --cached --exit-code --stat \"$SPEC\" -- . \":(exclude)slices/$S\" ':(exclude)Cargo.lock'
+git diff --cached --exit-code --stat \"$SPEC\" -- \"slices/$S/slice.md\" \"slices/$S/tla\" \"slices/$S/veil\" \":(exclude,glob)slices/$S/tla/**/*_TTrace_*\"
+csf certify \"$S\" 2>&1"
+    ]
+
+    start -> preflight -> write_spec -> spec_gate
+
+    spec_gate -> review_spec [label="Accepted", condition="outcome=succeeded"]
+    spec_gate -> fix_spec    [label="Rejected"]
+    fix_spec  -> spec_gate
+
+    review_spec  -> restore_spec
+    restore_spec -> freeze   [label="Satisfied", condition="outcome=succeeded && context.spec_verdict=satisfied"]
+    restore_spec -> fix_spec [label="Not satisfied"]
+
+    freeze -> implement -> verify
+
+    verify -> reviews [label="Accepted", condition="outcome=succeeded"]
+    verify -> fix     [label="Rejected"]
+    fix    -> verify
+
+    reviews  -> red_team
+    reviews  -> judge
+    red_team -> joined
+    judge    -> joined
+    joined   -> restore -> tally
+
+    tally -> certify [label="Both satisfied", condition="outcome=succeeded && context.review_verdict=satisfied"]
+    tally -> reviews [label="Verdict missing", condition="outcome=succeeded && context.review_verdict=missing"]
+    tally -> fix     [label="Sent back"]
+
+    certify -> exit [label="Certified", condition="outcome=succeeded"]
+    certify -> fix  [label="Rejected"]
+}

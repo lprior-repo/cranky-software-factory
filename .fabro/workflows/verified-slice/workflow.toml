@@ -1,0 +1,23 @@
+_version = 1
+
+# Run from the root of a project that holds slices/<slice>/slice.md, committed:
+#   fabro run <path to this file> --environment local -I slice=<name>
+# Fabro ignores an environment named in this file, so the flag is required.
+# `slice` has no default on purpose: a run without it is refused.
+
+[workflow]
+graph = "workflow.fabro"
+
+[run.model]
+provider = "gpu5090"
+name = "glimmer-5090"
+
+# The result stays on the local branch fabro/run/<id>. Nothing is pushed.
+[run.run_branch]
+enabled = true
+push = false
+
+[run.inputs]
+# A finished project that authors read as an example.
+reference = "/home/lewis/src/cranky-software-factory/reference/holds"
+
