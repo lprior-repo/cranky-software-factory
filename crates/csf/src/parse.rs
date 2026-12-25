@@ -245,7 +245,7 @@ pub fn flux_summary(text: &str) -> Verdict {
     let mut summaries = Vec::new();
     for line in strip_ansi(text).lines() {
         let line = line.trim();
-        if !line.starts_with("summary.") && !line.contains("functions processed:") {
+        if !line.starts_with("summary.") {
             continue;
         }
         let summary =

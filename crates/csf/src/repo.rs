@@ -675,11 +675,14 @@ fn flux(c: &Change) -> Verdict {
         let out = c.exec("flux", &c.root, PROOF_LIMIT, &argv)?;
         let proof_summary =
             parse::flux_summary(&out.text).map_err(|why| format!("{proof}: {why}"))?;
+        let expects_violation = code.lines().any(|line| {
+            let line = line.trim();
+            line.starts_with("#[") && line.contains("should_fail")
+        });
+        let witness = code.contains("flux_expect_violation");
         if out.ok {
             summary.push(format!("{proof}: {proof_summary}"));
-        } else if (code.contains("should_fail") || code.contains("flux_expect_violation"))
-            && out.text.contains("E0999")
-        {
+        } else if (expects_violation || witness) && out.text.contains("E0999") {
             summary.push(format!(
                 "{proof}: expected refinement violation, {proof_summary}"
             ));
