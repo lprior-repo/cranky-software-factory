@@ -1,0 +1,21 @@
+# Install:
+#   cargo install --locked --path crates/csf-feed --root ~/.local
+#   cp deploy/csf-feed.service ~/.config/systemd/user/
+[Unit]
+Description=Feeds AWS inventory work to the software factory, one item at a time
+Wants=network-online.target
+After=network-online.target fabro.service
+
+[Service]
+Type=exec
+Environment=PATH=%h/.fabro/bin:%h/.local/bin:%h/.cargo/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin
+ExecStart=%h/.local/bin/csf-feed run
+# Runs live in the Fabro server. The feeder reattaches after a restart.
+Restart=always
+RestartSec=30
+UMask=0077
+Nice=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

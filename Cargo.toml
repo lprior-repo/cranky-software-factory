@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/csf", "crates/csf-kit"]
+members = ["crates/csf", "crates/csf-feed", "crates/csf-kit"]
 exclude = ["reference", "template"]
 
 [workspace.package]

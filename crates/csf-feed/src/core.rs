@@ -1,0 +1,356 @@
+//! Every decision the feeder makes, as plain functions over plain data. No I/O here.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+const KINDS: [&str; 3] = ["task", "bug", "feature"];
+const RESERVED: [&str; 2] = ["Independent review", "Release decision"];
+const HISTORY: usize = 1000;
+
+/// One row of `bd ready --json` or `bd show --json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bead {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "issue_type")]
+    pub kind: String,
+    pub status: String,
+    #[serde(default)]
+    pub assignee: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Me,
+    Nobody,
+    Other(String),
+}
+
+impl Bead {
+    pub fn holder(&self, me: &str) -> Holder {
+        let who = self.assignee.as_deref().unwrap_or_default();
+        match (self.status.as_str(), who) {
+            ("open", "") => Holder::Nobody,
+            ("in_progress", who) if who == me => Holder::Me,
+            (status, "") => Holder::Other(format!("nobody, status {status}")),
+            (status, who) => Holder::Other(format!("{who}, status {status}")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "end", rename_all = "snake_case")]
+pub enum End {
+    /// The result is on a local branch and waits for review. The claim stays.
+    Kept { branch: String, commit: String, note: String },
+    /// Counts against the item for this base commit.
+    Failed { reason: String },
+    /// No run was judged, so this does not count.
+    Withdrawn { reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub id: String,
+    pub base: String,
+    pub run: Option<String>,
+    pub at: u64,
+    #[serde(flatten)]
+    pub end: End,
+}
+
+/// Saved before the effect it names, so a restart knows what may have happened.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum Stage {
+    Claiming,
+    Launching,
+    Running { run: String },
+    Settling { run: Option<String>, end: End },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Current {
+    pub id: String,
+    pub title: String,
+    pub base: String,
+    /// Label on the Fabro run. It finds a run whose id was never saved.
+    pub key: String,
+    pub since: u64,
+    #[serde(flatten)]
+    pub stage: Stage,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scan {
+    pub at: u64,
+    pub base: String,
+    pub waiting: Vec<Bead>,
+    /// Item id and the reason it was passed over. Epics are left out.
+    pub skipped: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    pub updated: u64,
+    pub message: String,
+    pub current: Option<Current>,
+    pub scan: Scan,
+    pub records: Vec<Record>,
+}
+
+impl State {
+    pub fn settle(&mut self, record: Record) {
+        self.current = None;
+        self.records.push(record);
+        let excess = self.records.len().saturating_sub(HISTORY);
+        self.records.drain(..excess);
+    }
+}
+
+/// What the choice depends on besides the ready list.
+pub struct View<'a> {
+    pub base: &'a str,
+    pub prefix: &'a str,
+    pub tries: usize,
+    pub records: &'a [Record],
+    /// Names owned by the other campaign.
+    pub owned: &'a BTreeSet<String>,
+    /// Items, without the prefix, that have a result branch in the base clone.
+    pub kept: &'a BTreeSet<String>,
+}
+
+fn plain(id: &str) -> bool {
+    id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id.ends_with(|c: char| c.is_ascii_alphanumeric())
+        && !id.contains("..")
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// The campaign names a slice `aib13`, `aib13.recover` or `aib13-proof`.
+fn owner<'a>(short: &str, owned: &'a BTreeSet<String>) -> Option<&'a String> {
+    owned.iter().find(|name| {
+        name.strip_prefix(short).is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '.']))
+    })
+}
+
+fn objection(bead: &Bead, view: &View) -> Option<String> {
+    let short = bead.id.strip_prefix(view.prefix).unwrap_or(&bead.id);
+    let failures = view
+        .records
+        .iter()
+        .filter(|r| r.id == bead.id && r.base == view.base && matches!(r.end, End::Failed { .. }))
+        .count();
+    if !plain(&bead.id) || short.is_empty() {
+        Some("unusable id".to_owned())
+    } else if !KINDS.contains(&bead.kind.as_str()) {
+        Some(format!("type {}", bead.kind))
+    } else if RESERVED.iter().any(|start| bead.title.starts_with(start)) {
+        Some("reserved for a person".to_owned())
+    } else if bead.holder("") != Holder::Nobody {
+        Some("already held".to_owned())
+    } else if let Some(name) = owner(short, view.owned) {
+        Some(format!("owned by the campaign as {name}"))
+    } else if view.kept.contains(short) {
+        Some("result branch waits for review".to_owned())
+    } else if failures >= view.tries {
+        Some(format!("failed {failures} times on this base"))
+    } else {
+        None
+    }
+}
+
+/// Keeps the tracker's order. The first waiting item is the next one.
+pub fn scan(ready: Vec<Bead>, view: &View, at: u64) -> Scan {
+    let mut found = Scan { at, base: view.base.to_owned(), ..Scan::default() };
+    for bead in ready {
+        match objection(&bead, view) {
+            None => found.waiting.push(bead),
+            Some(_) if bead.kind == "epic" => {}
+            Some(why) => found.skipped.push((bead.id, why)),
+        }
+    }
+    found
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Claim {
+    Won,
+    Drop(String),
+}
+
+/// Judged on a fresh read of the item, never on the exit code of the claim.
+pub fn claimed(holder: &Holder, error: Option<&str>) -> Claim {
+    match holder {
+        Holder::Me => Claim::Won,
+        Holder::Other(who) => Claim::Drop(format!("contention: held by {who}")),
+        Holder::Nobody => Claim::Drop(format!("claim did not take: {}", error.unwrap_or("no error"))),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// Created, but the feeder died before Fabro started it.
+    Unstarted,
+    Live(String),
+    Succeeded,
+    Failed(String),
+}
+
+/// Only Fabro's three terminal kinds end a run. An unknown kind stays live.
+pub fn progress(kind: &str, reason: &str) -> Progress {
+    match (kind, reason) {
+        ("submitted", _) => Progress::Unstarted,
+        ("succeeded", "completed") => Progress::Succeeded,
+        ("succeeded" | "failed" | "dead", _) => Progress::Failed(format!("run ended {kind} ({reason})")),
+        ("blocked" | "paused" | "pending", _) => Progress::Live(format!("{kind}, needs a person")),
+        _ => Progress::Live(kind.to_owned()),
+    }
+}
+
+/// Why no new run may start now.
+pub fn hold(stop: bool, free: u64, floor: u64) -> Option<String> {
+    if stop {
+        Some("stop file present, taking no new work".to_owned())
+    } else if free < floor {
+        Some(format!("paused: {} GB free, need {} GB", free / 1_000_000_000, floor / 1_000_000_000))
+    } else {
+        None
+    }
+}
+
+fn ago(now: u64, then: u64) -> String {
+    let seconds = now.saturating_sub(then);
+    match seconds {
+        0..=119 => format!("{seconds}s"),
+        120..=7199 => format!("{}m", seconds / 60),
+        _ => format!("{}h", seconds / 3600),
+    }
+}
+
+pub fn report(state: &State, alive: bool, now: u64) -> String {
+    let mut out = vec![format!(
+        "feeder   {}, {} ago: {}",
+        if alive { "running" } else { "not running" },
+        ago(now, state.updated),
+        state.message
+    )];
+    out.push(match &state.current {
+        None => "current  none".to_owned(),
+        Some(c) => {
+            let stage = match &c.stage {
+                Stage::Claiming => "claiming".to_owned(),
+                Stage::Launching => "launching".to_owned(),
+                Stage::Running { run } => format!("run {run}"),
+                Stage::Settling { .. } => "settling".to_owned(),
+            };
+            format!("current  {} {stage}, {} so far: {}", c.id, ago(now, c.since), c.title)
+        }
+    });
+    out.push(format!("waiting  {} at scan {} ago", state.scan.waiting.len(), ago(now, state.scan.at)));
+    out.extend(state.scan.waiting.iter().map(|b| format!("  {} {}", b.id, b.title)));
+    out.push(format!("skipped  {}", state.scan.skipped.len()));
+    out.extend(state.scan.skipped.iter().map(|(id, why)| format!("  {id}: {why}")));
+    out.push("results  newest first".to_owned());
+    out.extend(state.records.iter().rev().take(10).map(|r| {
+        let end = match &r.end {
+            End::Kept { branch, commit, note } => format!("kept {commit} on {branch} {note}"),
+            End::Failed { reason } => format!("failed: {reason}"),
+            End::Withdrawn { reason } => format!("withdrawn: {reason}"),
+        };
+        format!("  {} {} ago, run {}: {}", r.id, ago(now, r.at), r.run.as_deref().unwrap_or("none"), end.trim_end())
+    }));
+    out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bead(id: &str, kind: &str, title: &str) -> Bead {
+        Bead { id: id.into(), title: title.into(), kind: kind.into(), status: "open".into(), assignee: None }
+    }
+
+    fn set(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    fn failed(id: &str, base: &str) -> Record {
+        let end = End::Failed { reason: "x".into() };
+        Record { id: id.into(), base: base.into(), run: None, at: 0, end }
+    }
+
+    fn waiting(ready: Vec<Bead>, records: &[Record], owned: &[&str], kept: &[&str]) -> Vec<String> {
+        let (owned, kept) = (set(owned), set(kept));
+        let view = View { base: "b1", prefix: "p-", tries: 2, records, owned: &owned, kept: &kept };
+        scan(ready, &view, 0).waiting.into_iter().map(|b| b.id).collect()
+    }
+
+    #[test]
+    fn takes_only_unheld_work_items_in_order() {
+        let held = Bead { assignee: Some("someone".into()), ..bead("p-held", "task", "t") };
+        let ready = vec![
+            bead("p-epic", "epic", "t"),
+            bead("p-rev", "task", "Independent review: x"),
+            bead("p-rel", "task", "Release decision: x"),
+            held,
+            bead("--help", "task", "t"),
+            bead("p-z", "bug", "t"),
+            bead("p-a", "feature", "t"),
+            bead("p-m", "task", "t"),
+            bead("p-d", "decision", "t"),
+        ];
+        assert_eq!(waiting(ready, &[], &[], &[]), ["p-z", "p-a", "p-m"]);
+    }
+
+    #[test]
+    fn campaign_names_match_whole_ids_only() {
+        let ready = ["aib1", "aib13", "aib2", "aib3", "aib4"].map(|n| bead(&format!("p-{n}"), "task", "t"));
+        let left = waiting(ready.to_vec(), &[], &["aib13", "aib2.recover", "aib3-proof"], &["aib4"]);
+        assert_eq!(left, ["p-aib1"]);
+    }
+
+    #[test]
+    fn two_failures_block_an_item_until_the_base_moves() {
+        let ready = || vec![bead("p-a", "task", "t")];
+        let old = [failed("p-a", "b0"), failed("p-a", "b0"), failed("p-a", "b1")];
+        assert_eq!(waiting(ready(), &old, &[], &[]), ["p-a"]);
+        assert!(waiting(ready(), &[failed("p-a", "b1"), failed("p-a", "b1")], &[], &[]).is_empty());
+        let end = End::Withdrawn { reason: "x".into() };
+        let free = Record { end, ..failed("p-a", "b1") };
+        assert_eq!(waiting(ready(), &[free.clone(), free.clone(), free], &[], &[]), ["p-a"]);
+    }
+
+    #[test]
+    fn only_a_fresh_read_naming_us_wins_a_claim() {
+        let mut item = bead("p-a", "task", "t");
+        assert_eq!(item.holder("me"), Holder::Nobody);
+        assert!(matches!(claimed(&item.holder("me"), Some("locked")), Claim::Drop(_)));
+        item.status = "in_progress".into();
+        item.assignee = Some("me".into());
+        assert_eq!(claimed(&item.holder("me"), Some("timeout")), Claim::Won);
+        item.assignee = Some("you".into());
+        assert!(matches!(claimed(&item.holder("me"), None), Claim::Drop(_)));
+        item.status = "closed".into();
+        item.assignee = Some("me".into());
+        assert!(matches!(item.holder("me"), Holder::Other(_)));
+    }
+
+    #[test]
+    fn only_a_completed_run_succeeds() {
+        assert_eq!(progress("succeeded", "completed"), Progress::Succeeded);
+        for (kind, reason) in [("succeeded", "partial_success"), ("failed", "cancelled"), ("dead", "")] {
+            assert!(matches!(progress(kind, reason), Progress::Failed(_)), "{kind}");
+        }
+        for kind in ["running", "runnable", "starting", "blocked", "paused", "removing", "new-kind"] {
+            assert!(matches!(progress(kind, ""), Progress::Live(_)), "{kind}");
+        }
+    }
+
+    #[test]
+    fn stop_and_low_disk_hold_new_work() {
+        assert!(hold(true, 9, 1).is_some());
+        assert!(hold(false, 1, 9).is_some());
+        assert_eq!(hold(false, 9, 9), None);
+    }
+}

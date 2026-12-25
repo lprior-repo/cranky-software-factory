@@ -1,0 +1,14 @@
+[package]
+name = "csf-feed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Keeps the factory supplied with one tracker item at a time"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+
+[lints]
+workspace = true
