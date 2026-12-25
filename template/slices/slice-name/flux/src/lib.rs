@@ -1,8 +1,8 @@
 //! Flux checks the production `guards.rs`, not a copy.
 //!
 //! For each guard add one call that Flux must accept and one that it must reject,
-//! marked with Flux's expected-failure attribute. The rejected call shows that the
-//! signature is strong enough to catch a misuse.
+//! marked with Flux's expected-failure attribute. Make the accepted call depend on
+//! the exact result, so that a signature which stops stating it no longer passes.
 #![forbid(unsafe_code)]
 
 #[flux_rs::extern_spec]

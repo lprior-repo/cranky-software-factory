@@ -475,8 +475,16 @@ fn flux(s: &Slice) -> Verdict {
                 .to_owned(),
         );
     }
-    if !s.read("core/src/guards.rs")?.contains("flux_rs::sig") {
+    let guards = s.read("core/src/guards.rs")?;
+    if !guards.contains("flux_rs::sig") {
         return Err("guards.rs has no Flux signature".to_owned());
+    }
+    let untried = rules::untried(&guards, &source);
+    if !untried.is_empty() {
+        return Err(format!(
+            "flux/src/lib.rs needs an accepted and a should_fail call of: {}",
+            untried.join(", ")
+        ));
     }
     // A fresh target directory: a cached success prints nothing and proves nothing.
     let target = absolute(&s.root)? + "/.csf/flux-target";
@@ -505,6 +513,17 @@ fn verus(s: &Slice) -> Verdict {
     judge(&out, "verus", parse::verus(&out.text))
 }
 
+pub fn covered(harnesses: &str) -> Result<(), String> {
+    let bare = rules::uncovered(harnesses);
+    if bare.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "no kani::cover after the last assumption in: {}",
+        bare.join(", ")
+    ))
+}
+
 fn kani(s: &Slice) -> Verdict {
     if !s
         .read("core/src/lib.rs")?
@@ -514,9 +533,9 @@ fn kani(s: &Slice) -> Verdict {
             "core/src/lib.rs must keep its harnesses in `#[cfg(kani)] mod proofs;`".to_owned(),
         );
     }
-    let harnesses = text_of(&s.sources("core/src")?)
-        .matches("#[kani::proof]")
-        .count();
+    let source = text_of(&s.sources("core/src")?);
+    covered(&source)?;
+    let harnesses = source.matches("#[kani::proof]").count();
     let out = s.exec(
         "kani",
         &s.root,

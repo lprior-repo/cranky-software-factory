@@ -28,7 +28,8 @@ fn total(s: &Account) -> u128 {
 #[kani::proof]
 fn funds_are_conserved() {
     let before = any_account();
-    let (after, _) = step(before, any_command());
+    let (after, outcome) = step(before, any_command());
+    kani::cover!(outcome == Outcome::Applied, "funds move");
     assert_eq!(total(&before), total(&after));
 }
 
@@ -49,6 +50,7 @@ fn refusal_changes_nothing() {
 fn posted_is_final() {
     let before = any_account();
     let (after, _) = step(before, any_command());
+    kani::cover!(after.posted() > before.posted(), "some funds are posted");
     assert!(after.posted() >= before.posted());
 }
 
@@ -56,6 +58,7 @@ fn posted_is_final() {
 #[kani::proof]
 fn zero_is_refused() {
     let before = any_account();
+    kani::cover!(before.pending() > 0, "there are funds to move");
     for command in [Command::Reserve(0), Command::Post(0), Command::Void(0)] {
         assert_eq!(step(before, command), (before, Outcome::ZeroAmount));
     }

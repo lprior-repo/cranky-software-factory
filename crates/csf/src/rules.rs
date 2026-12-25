@@ -7,6 +7,47 @@ pub struct Source {
     pub text: String,
 }
 
+/// Harnesses with no `kani::cover` below their last `kani::assume`. A cover above it
+/// is reached even when the assumption is impossible.
+pub fn uncovered(text: &str) -> Vec<String> {
+    text.split("#[kani::proof]")
+        .skip(1)
+        .filter_map(|rest| {
+            let body = rest.split("\n}").next().unwrap_or(rest);
+            let covered = body.rfind("kani::cover").is_some_and(|cover| {
+                body.rfind("kani::assume")
+                    .is_none_or(|assume| assume < cover)
+            });
+            (!covered).then(|| function(body).unwrap_or("a harness").to_owned())
+        })
+        .collect()
+}
+
+fn function(text: &str) -> Option<&str> {
+    text.split_once("fn ")?
+        .1
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next()
+}
+
+/// Guards that Flux is not shown both accepting and rejecting.
+pub fn untried(guards: &str, checks: &str) -> Vec<String> {
+    let (rejected, accepted): (Vec<&str>, Vec<&str>) = checks
+        .split("\n}")
+        .partition(|item| item.contains("should_fail"));
+    guards
+        .split("\npub fn ")
+        .skip(1)
+        .filter_map(|item| item.split(['(', '<']).next())
+        .filter(|name| {
+            let call = format!("guards::{name}(");
+            let used = |items: &[&str]| items.iter().any(|item| item.contains(&call));
+            !(used(&rejected) && used(&accepted))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Each marker lets a tool report success without proving anything.
 const SHORTCUTS: [(&str, &[&str]); 5] = [
     (
@@ -316,6 +357,23 @@ mod tests {
             path: path.into(),
             text: text.into(),
         }]
+    }
+
+    #[test]
+    fn a_cover_must_follow_the_assumptions() {
+        let good = "#[kani::proof]\nfn a() {\n    kani::assume(x);\n    kani::cover!(y);\n}\n";
+        let early = "#[kani::proof]\nfn b() {\n    kani::cover!(y);\n    kani::assume(x);\n}\n";
+        let none = "#[kani::proof]\nfn c() {\n}\n";
+        assert_eq!(uncovered(&[good, early, none, good].concat()), ["b", "c"]);
+    }
+
+    #[test]
+    fn each_guard_is_accepted_and_rejected_once() {
+        let guards = "\npub fn take(a: u64) {\n}\npub fn give(a: u64) {\n}\n";
+        let yes = "fn y() {\n    guards::take(1);\n}\n";
+        let no = "#[flux_rs::should_fail]\nfn n() {\n    guards::take(2);\n}\n";
+        assert_eq!(untried(guards, &[yes, no].concat()), ["give"]);
+        assert_eq!(untried(guards, no), ["take", "give"]);
     }
 
     #[test]

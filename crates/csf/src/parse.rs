@@ -88,7 +88,8 @@ pub fn verus(text: &str) -> Verdict {
         .map(|n| format!("{n} functions verified"))
 }
 
-/// Every harness in the source must have run and every cover must be reachable.
+/// Every harness must have run and reached a cover of its own. One without a cover
+/// may assume something impossible, and then it proves nothing.
 pub fn kani(text: &str, harnesses: usize) -> Verdict {
     let wanted = format!(
         "Complete - {harnesses} successfully verified harnesses, 0 failures, {harnesses} total."
@@ -99,7 +100,33 @@ pub fn kani(text: &str, harnesses: usize) -> Verdict {
     if !text.contains(&wanted) {
         return Err(format!("expected `{wanted}`"));
     }
-    let covers: Vec<(u64, u64)> = text
+    let runs: Vec<(&str, u64, u64)> = text
+        .split("Checking harness ")
+        .skip(1)
+        .map(covers)
+        .collect();
+    if runs.len() != harnesses {
+        return Err(format!(
+            "{} harness reports for {harnesses} harnesses",
+            runs.len()
+        ));
+    }
+    if let Some((name, ..)) = runs.iter().find(|(_, _, all)| *all == 0) {
+        return Err(format!(
+            "{name} reached no kani::cover, so its assumptions may be impossible"
+        ));
+    }
+    if let Some((name, ..)) = runs.iter().find(|(_, hit, all)| hit != all) {
+        return Err(format!("a kani::cover in {name} is unreachable"));
+    }
+    let total: u64 = runs.iter().map(|(_, _, all)| all).sum();
+    Ok(format!("{harnesses} harnesses, {total} covers reached"))
+}
+
+/// The harness that a report is about, with its covers reached and declared.
+fn covers(report: &str) -> (&str, u64, u64) {
+    let name = report.split("...").next().unwrap_or_default();
+    let (hit, all) = report
         .lines()
         .filter(|line| line.contains("cover properties satisfied"))
         .filter_map(|line| {
@@ -107,15 +134,8 @@ pub fn kani(text: &str, harnesses: usize) -> Verdict {
             let hit = hit.rsplit(' ').next()?.parse().ok()?;
             Some((hit, rest.split(' ').next()?.parse().ok()?))
         })
-        .collect();
-    let total: u64 = covers.iter().map(|(_, all)| all).sum();
-    if total == 0 {
-        return Err("no kani::cover ran, so the assumptions may be impossible".to_owned());
-    }
-    if covers.iter().any(|(hit, all)| hit != all) {
-        return Err("a kani::cover is unreachable".to_owned());
-    }
-    Ok(format!("{harnesses} harnesses, {total} covers reached"))
+        .fold((0, 0), |(h, a), (hit, all): (u64, u64)| (h + hit, a + all));
+    (name, hit, all)
 }
 
 /// Veil prints one tick per proof goal.
@@ -262,12 +282,20 @@ mod tests {
 
     #[test]
     fn kani_needs_every_harness_and_cover() {
-        let ok = " ** 2 of 2 cover properties satisfied\nComplete - 4 successfully verified harnesses, 0 failures, 4 total.";
-        assert!(kani(ok, 4).is_ok());
-        assert!(kani(ok, 5).is_err());
-        assert!(kani(ok, 0).is_err());
-        assert!(kani(&ok.replace("2 of 2", "1 of 2"), 4).is_err());
-        assert!(kani(ok.lines().nth(1).unwrap_or_default(), 4).is_err());
+        let one = "Checking harness p::a...\n ** 2 of 2 cover properties satisfied\n";
+        let two = "Checking harness p::b...\n ** 1 of 1 cover properties satisfied\n";
+        let end = "Complete - 2 successfully verified harnesses, 0 failures, 2 total.";
+        let ok = format!("{one}{two}{end}");
+        assert!(kani(&ok, 2).is_ok());
+        assert!(kani(&ok, 3).is_err());
+        assert!(kani(&ok, 0).is_err());
+        assert!(kani(&ok.replace("2 of 2", "1 of 2"), 2).is_err());
+        assert!(kani(
+            &ok.replace(" ** 1 of 1 cover properties satisfied\n", ""),
+            2
+        )
+        .is_err_and(|why| why.contains("p::b")));
+        assert!(kani(&format!("{one}{end}"), 2).is_err());
     }
 
     #[test]

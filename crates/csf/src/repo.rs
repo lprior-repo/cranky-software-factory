@@ -3,7 +3,7 @@
 
 use crate::{
     gates::{
-        absolute, judge, none, scratch, succeeded, text_of, veil_home, walk, Gate, MINUTE,
+        absolute, covered, judge, none, scratch, succeeded, text_of, veil_home, walk, Gate, MINUTE,
         PROOF_LIMIT,
     },
     lock::{self, Lock},
@@ -585,7 +585,9 @@ fn kani(c: &Change) -> Verdict {
     let dir = c.kani_dir();
     let mut sources = Vec::new();
     walk(&dir, &mut sources)?;
-    let harnesses = text_of(&sources).matches("#[kani::proof]").count();
+    let source = text_of(&sources);
+    covered(&source)?;
+    let harnesses = source.matches("#[kani::proof]").count();
     let out = c.exec("kani", &dir, PROOF_LIMIT, &["cargo", "kani"])?;
     judge(&out, "kani", parse::kani(&out.text, harnesses))
 }
