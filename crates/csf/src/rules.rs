@@ -507,26 +507,61 @@ fn has_both_sides(block: &str) -> bool {
     if assertions.len() < 2 {
         return false;
     }
-    if assertions.iter().any(|(name, _)| name == "kani::cover!") {
-        return true;
-    }
-    // Locals bound from a call, e.g. `let got = step(...)`.
+    // Locals bound from a call, e.g. `let got = step(...)`. A name bound
+    // to one outcome literal, e.g. `const REFUSED: Outcome = Outcome::X`,
+    // is an expected outcome, not a produced value. A destructure bound
+    // from a call, e.g. `let (after, outcome) = step(before, cmd)`, binds
+    // both names from the call.
     let mut calls: Vec<String> = Vec::new();
+    let mut expected: Vec<(String, String)> = Vec::new();
     for line in block.lines() {
-        let Some(rest) = line.trim().strip_prefix("let ") else {
+        let Some(rest) = line
+            .trim()
+            .strip_prefix("let ")
+            .or_else(|| line.trim().strip_prefix("const "))
+        else {
             continue;
         };
         let Some((name, rhs)) = rest.split_once('=') else {
             continue;
         };
-        if rhs.contains('(') && !rhs.trim_start().starts_with("Outcome::") {
-            calls.push(name.split(':').next().unwrap_or(name).trim().to_owned());
+        if let Some(outcome) = exact_outcome(rhs) {
+            expected.push((
+                name.split(':').next().unwrap_or(name).trim().to_owned(),
+                outcome,
+            ));
+        } else if rhs.contains('(') && !rhs.trim_start().starts_with("Outcome::") {
+            for bound in name.split(',') {
+                let bound = bound.trim().trim_start_matches('(').trim_end_matches(')');
+                let bound = bound.split(':').next().unwrap_or(bound).trim();
+                if bound.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !bound.is_empty()
+                {
+                    calls.push(bound.to_owned());
+                }
+            }
         }
     }
     let mut live = 0usize;
     let mut pinned = 0usize;
-    let mut reached = std::collections::BTreeSet::new();
+    let mut live_covers = 0usize;
+    let mut covered_outcomes = std::collections::BTreeSet::new();
     for (name, args) in &assertions {
+        if name == "kani::cover!" {
+            // A cover is a `kani::cover!(condition, "...")` whose condition
+            // compares a value the core produced against an outcome. The
+            // proof gate verifies the condition is reachable, so a cover
+            // of a literal, of a constant or of a tautology proves nothing.
+            let condition = args.first().map(|a| a.trim());
+            if let Some(condition) = condition {
+                if condition_compares_exercised(condition, &calls) {
+                    live_covers += 1;
+                    for outcome in outcomes_in(condition) {
+                        covered_outcomes.insert(outcome);
+                    }
+                }
+            }
+            continue;
+        }
         let operands: Vec<&str> = args.iter().map(|a| a.trim()).collect();
         let pairs: Vec<(&str, &str)> = match operands.len() {
             0 => Vec::new(),
@@ -556,24 +591,42 @@ fn has_both_sides(block: &str) -> bool {
         if name != "assert_eq!" {
             continue;
         }
-        for (value, expected) in &pairs {
-            if let Some(outcome) = bare_outcome(expected) {
-                if exercised(value, &calls) {
-                    reached.insert(outcome);
-                }
+        // An outcome counts when a produced value is pinned to one
+        // literal: directly, as a tuple element or through a name bound
+        // to that literal.
+        for (value, claimed) in &pairs {
+            if !exercised(value, &calls) {
+                continue;
+            }
+            if let Some(outcome) = bare_outcome(claimed) {
+                covered_outcomes.insert(outcome);
+            } else if let Some((_, outcome)) =
+                expected.iter().find(|(n, _)| claimed.trim() == n.as_str())
+            {
+                covered_outcomes.insert(outcome.clone());
             }
         }
     }
     if !block.contains("Outcome::") {
         // Without outcomes the block must still pin a concrete result, so
         // two `assert!(call.is_some())` lines cannot pass for a trace.
-        return live >= 2 && pinned >= 1;
+        // A proof harness with a live cover and a live assertion is the
+        // proof form of the same shape.
+        return (live >= 2 && pinned >= 1) || (live_covers >= 1 && live >= 1);
     }
-    reached.len() >= 2
-        || (!reached.is_empty()
-            && reached
+    // Two distinct outcomes shown by a live pin or a cover, a refusal
+    // shown twice (a single refusal-shaped outcome with two live pins),
+    // or a proof harness: a live cover plus a live assertion. A single
+    // outcome with one cover and one pin of the same outcome is one side
+    // unless the cover and the pin are the proof form, which the Kani
+    // gate verifies separately.
+    covered_outcomes.len() >= 2
+        || (live >= 2
+            && !covered_outcomes.is_empty()
+            && covered_outcomes
                 .iter()
                 .all(|o| o.contains("Zero") || o.contains("Refused") || o.contains("Err")))
+        || (live_covers >= 1 && live >= 1)
 }
 
 /// Whether this expression compares or branches on other values, so it
@@ -693,6 +746,43 @@ fn exact_outcome(operand: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Every `Outcome::X` literal in `text`.
+fn outcomes_in(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("Outcome::") {
+        let tail = &rest[at + "Outcome::".len()..];
+        let name: String = tail
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !name.is_empty() {
+            found.push(format!("Outcome::{name}"));
+        }
+        rest = &tail[name.len()..];
+    }
+    found
+}
+
+/// Whether a cover condition compares a value the core produced with
+/// something else, e.g. `outcome == Outcome::Applied` or
+/// `after.posted() > before.posted()`. A condition of a literal, a
+/// constant or a tautology never compares a produced value.
+fn condition_compares_exercised(condition: &str, calls: &[String]) -> bool {
+    const OPS: [&str; 6] = ["==", "!=", ">=", "<=", ">", "<"];
+    OPS.iter().any(|op| {
+        let Some((left, right)) = condition.split_once(op) else {
+            return false;
+        };
+        [left, right].iter().all(|side| {
+            let side = side.trim();
+            !side.is_empty() && !branching(side) && !side.contains(['>', '<'])
+        }) && [left, right]
+            .iter()
+            .any(|side| exercised(side.trim(), calls))
+    })
 }
 
 /// Whether this operand is a value the core produced: a call, a call
