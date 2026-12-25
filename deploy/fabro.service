@@ -4,7 +4,7 @@ After=network.target basalt.service glimmer-3090.service
 
 [Service]
 Type=simple
-Environment=PATH=%h/.fabro/bin:%h/.local/bin:%h/.cargo/bin:%h/.elan/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin
+Environment=PATH=%h/.fabro/bin:%h/.local/bin:%h/.local/share/mise/shims:%h/.cargo/bin:%h/.elan/bin:/usr/local/bin:/usr/bin
 ExecStart=%h/.fabro/bin/fabro server start --foreground --no-upgrade-check
 Restart=on-failure
 RestartSec=5
