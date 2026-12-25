@@ -1,9 +1,4 @@
 target/
 **/*.rs.bk
 .csf/
-*.vo
-*.vok
-*.vos
-*.glob
-.*.aux
 states/

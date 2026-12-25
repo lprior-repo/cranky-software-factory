@@ -1,0 +1,14 @@
+[package]
+name = "holds-core"
+version = "0.1.0"
+edition = "2021"
+description = "Pure domain core. No I/O, no clock, no randomness."
+
+[package.metadata.verus]
+verify = true
+
+[dependencies]
+vstd = "=0.0.0-2026-04-20-1748"
+
+[lints]
+workspace = true

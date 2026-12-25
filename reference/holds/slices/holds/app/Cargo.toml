@@ -1,0 +1,19 @@
+[package]
+name = "holds-app"
+version = "0.1.0"
+edition = "2021"
+description = "Adapts the pure core to the deterministic shell"
+
+[lib]
+name = "holds_app"
+
+[[bin]]
+name = "holds"
+path = "src/main.rs"
+
+[dependencies]
+csf-kit = { path = "../../../vendor/csf-kit" }
+holds-core = { path = "../core" }
+
+[lints]
+workspace = true

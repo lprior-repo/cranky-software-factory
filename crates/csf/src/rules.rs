@@ -1,0 +1,169 @@
+//! Pure source rules: no trusted shortcuts, a pure core, traced requirements.
+
+use std::collections::BTreeSet;
+
+pub struct Source {
+    pub path: String,
+    pub text: String,
+}
+
+/// Each marker lets a tool report success without proving anything.
+const SHORTCUTS: [(&str, &[&str]); 5] = [
+    ("rs", &[
+        "assume(", "admit(", "assume_specification", "external_body", "external_fn_specification",
+        "verifier::external", "verifier(external", "#[verus_verify(external", "verifier::truncate",
+        "exec_allows_no_decreases_clause", "flux_rs::trusted", "flux::trusted", "flux_rs::ignore",
+        "flux::ignore", "#[trusted", "kani::stub", "stub_verified", "should_panic", "#[ignore",
+        "todo!(", "unimplemented!(", "unsafe {", "unsafe fn", "unsafe impl", "mutants::skip",
+    ]),
+    ("lean", &["sorry", "admit", "axiom ", "native_decide", "smt.trust true", "violationIsError false",
+        "deferVCGeneration true", "unsafe ", "implemented_by", "assumption ["]),
+    ("tla", &["ASSUME", "AXIOM", "OMITTED"]),
+    ("cfg", &["CONSTRAINT", "VIEW", "SYMMETRY"]),
+    ("toml", &["cap-lints"]),
+];
+
+pub fn shortcuts(sources: &[Source]) -> Vec<String> {
+    sources
+        .iter()
+        .flat_map(|source| {
+            let extension = source.path.rsplit('.').next().unwrap_or_default();
+            let markers = SHORTCUTS.iter().find(|(e, _)| *e == extension).map_or(&[][..], |(_, m)| m);
+            source.text.lines().enumerate().flat_map(move |(index, line)| {
+                markers
+                    .iter()
+                    .filter(|marker| line.contains(**marker) && !permitted(&source.path, line, marker))
+                    .map(move |marker| format!("{}:{}: `{marker}`", source.path, index + 1))
+            })
+        })
+        .collect()
+}
+
+/// Kani inputs need assumptions. The Kani gate demands covers to prove they are possible.
+fn permitted(path: &str, line: &str, marker: &str) -> bool {
+    marker == "assume(" && path.ends_with("core/src/proofs.rs") && line.contains("kani::assume(")
+}
+
+const IMPURE: [&str; 16] = [
+    "std::fs", "std::net", "std::io", "std::time", "std::thread", "std::env", "std::process",
+    "std::sync", "std::cell", "HashMap", "HashSet", "println!", "eprintln!", "dbg!", "static mut",
+    "thread_local!",
+];
+
+pub fn impurities(core: &[Source]) -> Vec<String> {
+    core.iter()
+        .flat_map(|source| {
+            source.text.lines().enumerate().flat_map(move |(index, line)| {
+                IMPURE
+                    .iter()
+                    .filter(|word| line.contains(**word))
+                    .map(move |word| format!("{}:{}: `{word}` in the pure core", source.path, index + 1))
+            })
+        })
+        .collect()
+}
+
+/// The pure core may depend on Verus's library and nothing else.
+pub fn core_dependencies(manifest: &str) -> Vec<String> {
+    let mut in_dependencies = false;
+    manifest
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.starts_with('[') {
+                in_dependencies = line.contains("dependencies");
+                return (in_dependencies && line != "[dependencies]").then(|| line.to_owned());
+            }
+            let name = line.split(['=', '.']).next().unwrap_or_default().trim();
+            (in_dependencies && !name.is_empty() && !name.starts_with('#') && name != "vstd")
+                .then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// Requirement ids declared as `- R1. ...`.
+pub fn requirements(slice: &str) -> Result<BTreeSet<u32>, String> {
+    let ids: Vec<u32> = slice
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("- R")?.split_once('.')?.0.parse().ok())
+        .collect();
+    let set: BTreeSet<u32> = ids.iter().copied().collect();
+    let last = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+    if ids.is_empty() || set.len() != ids.len() || set.last() != Some(&last) {
+        return Err("slice.md needs unique requirements numbered R1, R2, ... with no gaps".to_owned());
+    }
+    Ok(set)
+}
+
+/// Ids mentioned in text, expanding ranges such as `R2 to R5`.
+pub fn mentioned(text: &str) -> BTreeSet<u32> {
+    let words: Vec<&str> =
+        text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let id = |w: &str| w.strip_prefix('R').and_then(|n| n.parse::<u32>().ok());
+    let single = words.iter().filter_map(|w| id(w));
+    let ranges = words.windows(3).filter_map(|w| match w {
+        [from, "to", until] => Some(id(from)?..=id(until)?),
+        _ => None,
+    });
+    single.chain(ranges.flatten().take(1_000)).collect()
+}
+
+/// Every requirement needs a model property and an executable check.
+pub fn untraced(wanted: &BTreeSet<u32>, model: &str, checks: &str) -> Vec<String> {
+    let (model, checks) = (mentioned(model), mentioned(checks));
+    wanted
+        .iter()
+        .flat_map(|id| {
+            let missing = |seen: &BTreeSet<u32>, place: &str| {
+                (!seen.contains(id)).then(|| format!("R{id} is not covered by {place}"))
+            };
+            [missing(&model, "the TLA+ or Veil model"), missing(&checks, "a Rust test or proof")]
+        })
+        .flatten()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(path: &str, text: &str) -> Vec<Source> {
+        vec![Source { path: path.into(), text: text.into() }]
+    }
+
+    #[test]
+    fn shortcuts_are_found_in_every_language() {
+        for (path, text) in [
+            ("core/src/lib.rs", "proof { assume(false); }"),
+            ("core/src/lib.rs", "#[verifier::external_body]"),
+            ("core/src/lib.rs", "kani::assume(false);"),
+            ("flux/src/lib.rs", "#[flux_rs::trusted]"),
+            ("core/tests/a.rs", "#[ignore]"),
+            ("veil/Model.lean", "theorem t : False := by sorry"),
+            ("tla/Spec.tla", "ASSUME Total = 0"),
+            ("tla/Spec.cfg", "CONSTRAINT Small"),
+        ] {
+            assert!(!shortcuts(&source(path, text)).is_empty(), "missed `{text}`");
+        }
+        assert!(shortcuts(&source("core/src/proofs.rs", "kani::assume(x.is_some());")).is_empty());
+    }
+
+    #[test]
+    fn the_core_is_pure() {
+        assert_eq!(impurities(&source("core/src/lib.rs", "use std::time::Instant;")).len(), 1);
+        assert!(core_dependencies("[dependencies]\nvstd = \"1\"\n[lints]\nworkspace = true").is_empty());
+        assert_eq!(core_dependencies("[dependencies]\nrand = \"1\""), ["rand"]);
+        assert_eq!(core_dependencies("[dependencies.rand]\nversion = \"1\"").len(), 2);
+        assert_eq!(core_dependencies("[build-dependencies]\ncc = \"1\"").len(), 2);
+    }
+
+    #[test]
+    fn requirements_are_numbered_and_traced() {
+        assert!(requirements("- R1. a\n- R3. b").is_err());
+        assert!(requirements("- R1. a\n- R1. b").is_err());
+        assert!(requirements("nothing").is_err());
+        let wanted = requirements("- R1. a\n- R2. b\n- R3. c").unwrap_or_default();
+        assert!(untraced(&wanted, "(* R1 to R3 *)", "// R1, R2 and R3").is_empty());
+        assert_eq!(untraced(&wanted, "R1 to R3", "R1 R2"), ["R3 is not covered by a Rust test or proof"]);
+    }
+}
