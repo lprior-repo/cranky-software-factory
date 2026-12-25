@@ -48,7 +48,16 @@ struct Defect {
     log: Option<(&'static str, &'static str)>,
 }
 
-const RULES: [Defect; 11] = [
+const RULES: [Defect; 12] = [
+    Defect {
+        gate: "trace",
+        name: "a requirement keeps only refusal examples",
+        file: BEHAVIOUR,
+        from: "(account(0, 6, 2), Outcome::Applied)",
+        to: "(account(5, 1, 2), Outcome::Insufficient)",
+        verdict: "R2 has no accepting and refusing example",
+        log: None,
+    },
     Defect {
         gate: "trace",
         name: "a requirement loses its test",

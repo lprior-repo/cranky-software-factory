@@ -72,9 +72,7 @@ fn strip(text: &str, keep_strings: bool) -> String {
                 let mut rest = chars.clone();
                 let literal = match rest.next() {
                     Some('\\') => rest.next().is_some_and(|c| c != '\n'),
-                    Some(first) if first != '\n' && first != '\'' => {
-                        rest.next() == Some('\'')
-                    }
+                    Some(first) if first != '\n' && first != '\'' => rest.next() == Some('\''),
                     _ => false,
                 };
                 if literal {
@@ -441,22 +439,80 @@ pub fn mentioned(text: &str) -> BTreeSet<u32> {
     single.chain(ranges.flatten().take(1_000)).collect()
 }
 
-/// Every requirement needs a model property and an executable check.
+/// Every requirement needs a model property and an executable check, and
+/// the check must show both sides: an accepting example and a refusing
+/// one. An id mentioned beside only refusals does not trace a requirement
+/// that says money moves; a spec and a test can both be hollow and agree
+/// with each other while never exercising the move.
 pub fn untraced(wanted: &BTreeSet<u32>, model: &str, checks: &str) -> Vec<String> {
-    let (model, checks) = (mentioned(model), mentioned(checks));
+    let (model_seen, check_seen) = (mentioned(model), mentioned(checks));
+    // Each block runs from a `/// R` header to the next header of either
+    // kind, so a refusal-only test cannot borrow the assertions of the
+    // next test.
+    let mut check_blocks = Vec::new();
+    let mut current = String::new();
+    for line in checks.lines() {
+        if (line.starts_with("/// ") || line.starts_with("//! ")) && !current.is_empty() {
+            check_blocks.push(std::mem::take(&mut current));
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    if !current.is_empty() {
+        check_blocks.push(current);
+    }
+    let has_pair = |id: u32| {
+        check_blocks
+            .iter()
+            .any(|block| mentioned(block).contains(&id) && has_both_sides(block))
+    };
     wanted
         .iter()
         .flat_map(|id| {
             let missing = |seen: &BTreeSet<u32>, place: &str| {
                 (!seen.contains(id)).then(|| format!("R{id} is not covered by {place}"))
             };
-            [
-                missing(&model, "the TLA+ or Veil model"),
-                missing(&checks, "a Rust test or proof"),
+            let mut problems: Vec<String> = [
+                missing(&model_seen, "the TLA+ or Veil model"),
+                missing(&check_seen, "a Rust test or proof"),
             ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if check_seen.contains(id) && !has_pair(*id) {
+                problems.push(format!(
+                    "R{id} has no accepting and refusing example in a Rust test or proof"
+                ));
+            }
+            problems
         })
-        .flatten()
         .collect()
+}
+
+/// A check shows both sides of a requirement: at least two assertions or
+/// `kani::cover!`s, and when it names outcomes, at least two distinct
+/// ones. A single refusal assertion, however well placed, is a hollow
+/// trace for a requirement that says money moves.
+fn has_both_sides(block: &str) -> bool {
+    let assertions: usize = ["assert!", "assert_eq!", "assert_ne!", "kani::cover!"]
+        .iter()
+        .map(|marker| block.matches(marker).count())
+        .sum();
+    if assertions < 2 {
+        return false;
+    }
+    let outcomes: Vec<&str> = block
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
+        .filter(|w| w.starts_with("Outcome::"))
+        .collect();
+    if outcomes.is_empty() || block.contains("kani::cover!") {
+        return true;
+    }
+    let distinct: std::collections::BTreeSet<_> = outcomes.iter().collect();
+    distinct.len() >= 2
+        || outcomes
+            .iter()
+            .all(|o| o.contains("Zero") || o.contains("Refused") || o.contains("Err"))
 }
 
 #[cfg(test)]
@@ -476,8 +532,14 @@ mod tests {
         assert!(!code_only(forged).contains("csf_kit::run::<holds_app::"));
         let real = "fn main() { csf_kit::run::<holds_app::Holds>() }";
         assert!(code_only(real).contains("csf_kit::run::<holds_app::"));
-        assert_eq!(code_only("/* csf_kit::run::<x:: */ fn f() { let c = '/'; }"), " fn f() { let c = ; }");
-        assert_eq!(code_only("fn f<'a>(x: &'a str) -> &'a str { x }"), "fn f<'a>(x: &'a str) -> &'a str { x }");
+        assert_eq!(
+            code_only("/* csf_kit::run::<x:: */ fn f() { let c = '/'; }"),
+            " fn f() { let c = ; }"
+        );
+        assert_eq!(
+            code_only("fn f<'a>(x: &'a str) -> &'a str { x }"),
+            "fn f<'a>(x: &'a str) -> &'a str { x }"
+        );
     }
 
     #[test]
@@ -583,10 +645,21 @@ mod tests {
         assert!(requirements("- R1. a\n- R1. b").is_err());
         assert!(requirements("nothing").is_err());
         let wanted = requirements("- R1. a\n- R2. b\n- R3. c").unwrap_or_default();
-        assert!(untraced(&wanted, "(* R1 to R3 *)", "// R1, R2 and R3").is_empty());
+        // A bare mention is not a trace: each check needs both sides.
+        let checks = "\n/// R1\nfn t() { assert_eq!(x, Outcome::Applied); assert_eq!(y, Outcome::Insufficient); }\n/// R2\nfn u() { assert_eq!(x, Outcome::ZeroAmount); assert_eq!(y, Outcome::ZeroAmount); }\n/// R3\nfn v() { assert_eq!(x, Outcome::Applied); assert_eq!(y, Outcome::Insufficient); }";
+        assert!(untraced(&wanted, "(* R1 to R3 *)", checks).is_empty());
+        // Refusals only, or one assertion, leave the requirement hollow.
+        let hollow = "\n/// R1\nfn t() { assert_eq!(x, Outcome::Insufficient); }";
+        assert!(untraced(&wanted, "R1 to R3", hollow).contains(
+            &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+        ));
         assert_eq!(
             untraced(&wanted, "R1 to R3", "R1 R2"),
-            ["R3 is not covered by a Rust test or proof"]
+            [
+                "R1 has no accepting and refusing example in a Rust test or proof",
+                "R2 has no accepting and refusing example in a Rust test or proof",
+                "R3 is not covered by a Rust test or proof",
+            ]
         );
     }
 }
