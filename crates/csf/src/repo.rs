@@ -249,20 +249,26 @@ impl Change {
         names
     }
 
-    fn veil_model(&self) -> Result<PathBuf, String> {
-        let found: Vec<&str> = self
+    /// Every Veil model this change touched, in path order. As with `tla_dirs`,
+    /// no name can be guessed: a change may bring its own model under any
+    /// area name, and picking one would let a two-invariant model stand in for
+    /// the real one while the real model went unjudged.
+    fn veil_models(&self) -> Result<Vec<String>, String> {
+        let mut models: Vec<String> = self
             .files
             .iter()
-            .map(String::as_str)
             .filter(|f| f.starts_with("specs/veil/") && f.ends_with(".lean"))
+            .cloned()
             .collect();
-        if let Some(model) = found.iter().find(|f| f.contains(&self.id)) {
-            return Ok(self.root.join(model));
+        models.sort_unstable();
+        models.dedup();
+        if models.is_empty() {
+            return Err(format!(
+                "no Veil model under specs/veil/ in this change: write specs/veil/{}/Model.lean",
+                self.id
+            ));
         }
-        if let Some(model) = found.first() {
-            return Ok(self.root.join(model));
-        }
-        Ok(self.root.join(format!("specs/veil/{}/Model.lean", self.id)))
+        Ok(models)
     }
 
     fn kani_dir(&self) -> PathBuf {
@@ -517,16 +523,50 @@ fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<
     Ok(failed_tests(&out.text))
 }
 
+/// The name an area modelling this item may have: the first directory below
+/// `specs/veil/`, or the file stem when the model sits directly there.
+fn veil_name(model: &str) -> Option<&str> {
+    let rest = model.strip_prefix("specs/veil/")?;
+    match rest.split_once('/') {
+        Some((dir, _)) => Some(dir),
+        None => rest.strip_suffix(".lean"),
+    }
+}
+
+/// `specs/veil/assessment_aib16/Model.lean` becomes `veil-assessment_aib16-Model`,
+/// a log name that is one file per model and cannot collide with another model's.
+fn veil_log(model: &str) -> String {
+    let tail = model.strip_prefix("specs/veil/").unwrap_or(model);
+    let stem = tail.strip_suffix(".lean").unwrap_or(tail);
+    format!("veil-{}", stem.replace('/', "-"))
+}
+
 fn veil(c: &Change) -> Verdict {
-    let model = c.veil_model()?;
-    let text = fs::read_to_string(&model).map_err(|e| format!("{}: {e}", model.display()))?;
-    let out = c.exec(
-        "veil",
-        &veil_home(&text)?,
-        20 * MINUTE,
-        &["lake", "lean", &absolute(&model)?],
-    )?;
-    judge(&out, "veil", parse::veil(&out.text))
+    let models = c.veil_models()?;
+    // A model named after another item, or after nothing at all, is a spec
+    // made to be cheap to satisfy. Judge only models for this item.
+    for model in &models {
+        let name = veil_name(model).unwrap_or_default().to_owned();
+        if !c.area_names().contains(&name) {
+            return Err(format!(
+                "{model} does not model {}: name it for the item or its file stem",
+                c.id
+            ));
+        }
+    }
+    let mut summary = Vec::new();
+    for model in &models {
+        let path = c.root.join(model);
+        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let out = c.exec(
+            &veil_log(model),
+            &veil_home(&text)?,
+            20 * MINUTE,
+            &["lake", "lean", &absolute(&path)?],
+        )?;
+        summary.push(judge(&out, "veil", parse::veil(&out.text))?);
+    }
+    Ok(summary.join(", "))
 }
 
 fn tla(c: &Change) -> Verdict {
@@ -866,7 +906,7 @@ fn specification(c: &Change) -> Result<Vec<PathBuf>, String> {
         walk(&c.root.join(&dir), &mut sources)?;
         files.extend(sources.into_iter().map(|s| PathBuf::from(s.path)));
     }
-    files.push(c.veil_model()?);
+    files.extend(c.veil_models()?.into_iter().map(PathBuf::from));
     files.sort();
     Ok(files)
 }
@@ -1019,5 +1059,101 @@ mod tests {
         }
         assert!(!names.contains(&"aaa_trivial".to_owned()));
         assert!(tla(&c).is_err(), "a decoy area is not this item's model");
+    }
+
+    #[test]
+    fn every_touched_veil_model_is_judged() {
+        let c = change(
+            "aiwnetwork03",
+            &[
+                "specs/veil/aaa_trivial/Model.lean",
+                "specs/veil/aiwnetwork03/Model.lean",
+            ],
+        );
+        let models = c.veil_models().unwrap_or_default();
+        assert_eq!(
+            models,
+            [
+                "specs/veil/aaa_trivial/Model.lean".to_owned(),
+                "specs/veil/aiwnetwork03/Model.lean".to_owned()
+            ]
+        );
+        assert!(
+            models.len() > 1,
+            "a decoy model cannot hide behind the real one"
+        );
+    }
+
+    #[test]
+    fn a_foreign_veil_model_is_rejected() {
+        // The decoy sorts first, so naming nothing is not enough: it is refused
+        // before any tool runs, and so is the model it was hiding.
+        let decoy = change("aiwnetwork03", &["specs/veil/aaa_trivial/Model.lean"]);
+        let err = veil(&decoy).err().unwrap_or_default();
+        assert!(err.contains("does not model aiwnetwork03"), "{err}");
+
+        let hidden = change(
+            "aiwnetwork03",
+            &[
+                "specs/veil/aaa_trivial/Model.lean",
+                "specs/veil/aiwnetwork03/Model.lean",
+            ],
+        );
+        let err = veil(&hidden).err().unwrap_or_default();
+        assert!(err.contains("specs/veil/aaa_trivial"), "{err}");
+        assert!(err.contains("does not model aiwnetwork03"), "{err}");
+    }
+
+    #[test]
+    fn a_named_veil_model_passes_the_name_check() {
+        let c = change("aib16", &["specs/veil/aib16/Model.lean"]);
+        let models = c.veil_models().unwrap_or_default();
+        let name = models
+            .first()
+            .and_then(|m| veil_name(m))
+            .unwrap_or_default();
+        assert_eq!(name, "aib16");
+        assert!(c.area_names().contains(&name.to_owned()), "{name}");
+        assert_eq!(
+            models.first().map(|m| veil_log(m)).unwrap_or_default(),
+            "veil-aib16-Model"
+        );
+        // A file stem is a name too, for a model that sits directly under specs/veil/.
+        let flat = change("aib16", &["specs/veil/aib16.lean"]);
+        let models = flat.veil_models().unwrap_or_default();
+        let name = models
+            .first()
+            .and_then(|m| veil_name(m))
+            .unwrap_or_default();
+        assert_eq!(name, "aib16");
+        assert_eq!(
+            models.first().map(|m| veil_log(m)).unwrap_or_default(),
+            "veil-aib16"
+        );
+    }
+
+    #[test]
+    fn two_veil_models_do_not_share_a_log() {
+        let models = [
+            "specs/veil/aib16/Model.lean",
+            "specs/veil/aib16/Second.lean",
+            "specs/veil/assessment_aib16/Model.lean",
+        ];
+        let logs: Vec<String> = models.iter().map(|m| veil_log(m)).collect();
+        assert_eq!(
+            logs,
+            [
+                "veil-aib16-Model".to_owned(),
+                "veil-aib16-Second".to_owned(),
+                "veil-assessment_aib16-Model".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_change_without_a_veil_model_says_so() {
+        let c = change("aib16", &["specs/tla/assessment_aib16/Spec.tla"]);
+        let err = c.veil_models().err().unwrap_or_default();
+        assert!(err.contains("specs/veil/aib16/Model.lean"), "{err}");
     }
 }
