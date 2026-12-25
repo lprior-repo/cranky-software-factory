@@ -439,17 +439,25 @@ fn test(c: &Change) -> Verdict {
     Ok(format!("{total} tests passed, no new failure"))
 }
 
+const GENERATED: [&str; 2] = ["catalog", ".local/aws-models"];
+
 /// Tests that already fail without this change.
 fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<String>, String> {
     let dir = PathBuf::from(absolute(&c.root)?).join(".csf/base");
     if !dir.is_dir() {
-        c.git(&[
-            "worktree",
-            "add",
-            "--detach",
-            &dir.to_string_lossy(),
-            &c.base,
-        ])?;
+        let place = dir.to_string_lossy().into_owned();
+        c.git(&["worktree", "add", "--detach", &place, &c.base])?;
+        // Git does not carry generated inputs, and without them base tests fail for
+        // the wrong reason, which would excuse a real new failure.
+        for input in GENERATED.iter().filter(|input| c.root.join(input).is_dir()) {
+            fs::create_dir_all(dir.join(input)).map_err(|e| e.to_string())?;
+            let (from, to) = (format!("{input}/."), format!("{place}/{input}/"));
+            let argv = ["cp", "-a", "--reflink=auto", &from, &to];
+            succeeded(
+                &c.exec("base-inputs", &c.root, 10 * MINUTE, &argv)?,
+                "copying base inputs",
+            )?;
+        }
     }
     let out = c.exec(&format!("test-base-{package}"), &dir, 90 * MINUTE, argv)?;
     if passed_tests(&out.text) == 0 {
