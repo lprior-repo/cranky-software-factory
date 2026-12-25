@@ -217,7 +217,10 @@ impl Change {
             .files
             .iter()
             .map(String::as_str)
-            .filter_map(|f| f.strip_prefix("specs/tla/").and_then(|rest| rest.split_once('/')))
+            .filter_map(|f| {
+                f.strip_prefix("specs/tla/")
+                    .and_then(|rest| rest.split_once('/'))
+            })
             .map(|(dir, _)| format!("specs/tla/{dir}"))
             .collect();
         dirs.sort_unstable();
@@ -591,11 +594,16 @@ fn verus(c: &Change) -> Verdict {
     // The repository's proofs need a newer Verus than the default one on PATH.
     // Prefer VERUS_BIN, then the pinned verus-aws-inventory install under
     // ~/.local/share/verus, and only then a bare `verus`.
-    let binary = env::var("VERUS_BIN").ok().filter(|v| !v.is_empty()).or_else(|| {
-        let home = env::var("HOME").ok()?;
-        let dir = format!("{home}/.local/share/verus/0.2026.12.06.d8ac11a/verus-x86-linux/verus");
-        (fs::metadata(&dir).is_ok()).then_some(dir)
-    }).unwrap_or_else(|| "verus".to_owned());
+    let binary = env::var("VERUS_BIN")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            let home = env::var("HOME").ok()?;
+            let dir =
+                format!("{home}/.local/share/verus/0.2026.12.06.d8ac11a/verus-x86-linux/verus");
+            (fs::metadata(&dir).is_ok()).then_some(dir)
+        })
+        .unwrap_or_else(|| "verus".to_owned());
     let mut summary = Vec::new();
     for proof in c.proofs("specs/verus/")? {
         let source = absolute(&c.root.join(proof))?;
@@ -648,8 +656,10 @@ fn included(from: &str, text: &str) -> Vec<String> {
                     .rsplit("/crates/")
                     .next()
                     .map_or(path.to_owned(), |tail| format!("crates/{tail}"));
-                return (!rel.is_empty() && rel.ends_with(".rs") && !rel.contains(char::is_whitespace))
-                    .then_some(rel);
+                return (!rel.is_empty()
+                    && rel.ends_with(".rs")
+                    && !rel.contains(char::is_whitespace))
+                .then_some(rel);
             }
             (!path.is_empty() && path.ends_with(".rs") && !path.contains(char::is_whitespace))
                 .then(|| resolve(base, path))
@@ -751,16 +761,45 @@ fn mutants(c: &Change) -> Verdict {
         text.push_str(&format!("diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{count} @@\n{lines}"));
     }
     fs::write(&diff, text).map_err(|e| e.to_string())?;
-    let argv = [
-        "cargo",
-        "mutants",
-        "--in-diff",
-        &diff,
+    // Without `-p` cargo-mutants only scans the default package, so a change in
+    // another workspace member yields no mutants and passes vacuously. Mutants
+    // in test and proof files are caught by construction, so they prove nothing.
+    let packages: Vec<String> = c.packages()?.into_iter().map(|(_, p)| p).collect();
+    let argv = mutants_argv(&packages, &diff, &output);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let out = c.exec("mutants", &c.root, 180 * MINUTE, &argv)?;
+    match parse::number_before(&out.text, " caught") {
+        Some(caught) if caught > 0 => succeeded(&out, "mutation testing")
+            .map(|()| format!("{caught} mutants caught, none missed")),
+        _ => Err(format!("no mutant was caught, see {}", out.log.display())),
+    }
+}
+
+/// The command that mutates a change. Every changed package must be named, or
+/// cargo-mutants falls back to one default package.
+fn mutants_argv(packages: &[String], diff: &str, output: &str) -> Vec<String> {
+    let mut argv: Vec<String> = ["cargo", "mutants", "--in-diff", diff]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    for package in packages {
+        argv.push("-p".to_owned());
+        argv.push(package.clone());
+    }
+    let fixed = [
         "--output",
-        &output,
+        output,
         "--colors",
         "never",
         "--no-shuffle",
+        "--exclude",
+        "**/tests.rs",
+        "--exclude",
+        "**/tests/**",
+        "--exclude",
+        "**/proofs.rs",
+        "--exclude",
+        "**/proofs/**",
         "--baseline",
         "skip",
         "--timeout",
@@ -768,12 +807,8 @@ fn mutants(c: &Change) -> Verdict {
         "--",
         "--locked",
     ];
-    let out = c.exec("mutants", &c.root, 180 * MINUTE, &argv)?;
-    match parse::number_before(&out.text, " caught") {
-        Some(caught) if caught > 0 => succeeded(&out, "mutation testing")
-            .map(|()| format!("{caught} mutants caught, none missed")),
-        _ => Err(format!("no mutant was caught, see {}", out.log.display())),
-    }
+    argv.extend(fixed.into_iter().map(str::to_owned));
+    argv
 }
 
 /// The TLA+ and Veil files of this item.
@@ -817,6 +852,27 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("crates/a/src/x.rs", "++ counter;\n")]
         );
+    }
+
+    #[test]
+    fn mutants_name_every_changed_package() {
+        let argv = mutants_argv(
+            &["inventory-assessment".to_owned(), "other".to_owned()],
+            "/r/.csf/change.diff",
+            "/r/.csf/mutants",
+        );
+        let names_package = argv
+            .iter()
+            .zip(argv.iter().skip(1))
+            .any(|(flag, name)| flag == "-p" && name == "inventory-assessment");
+        assert!(names_package, "{argv:?}");
+        let count = argv.iter().filter(|a| *a == "-p").count();
+        assert_eq!(count, 2, "{argv:?}");
+        assert!(
+            argv.iter().any(|a| a == "**/tests.rs"),
+            "mutants in test files are caught by construction"
+        );
+        assert!(argv.iter().any(|a| a == "**/proofs.rs"), "{argv:?}");
     }
 
     #[test]

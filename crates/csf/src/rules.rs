@@ -571,9 +571,9 @@ fn has_both_sides(block: &str) -> bool {
     }
     reached.len() >= 2
         || (!reached.is_empty()
-            && reached.iter().all(|o| {
-                o.contains("Zero") || o.contains("Refused") || o.contains("Err")
-            }))
+            && reached
+                .iter()
+                .all(|o| o.contains("Zero") || o.contains("Refused") || o.contains("Err")))
 }
 
 /// Whether this expression compares or branches on other values, so it
@@ -686,7 +686,9 @@ fn bare_outcome(operand: &str) -> Option<String> {
 fn exact_outcome(operand: &str) -> Option<String> {
     let operand = operand.trim();
     match operand.strip_prefix("Outcome::") {
-        Some(tail) if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+        Some(tail)
+            if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+        {
             Some(operand.to_owned())
         }
         _ => None,
@@ -893,16 +895,21 @@ mod tests {
         // Two reachable outcomes must both be reached, not one reached and
         // one merely refused.
         let half = "\n/// R1\nfn t() {\n    assert_eq!(step(1).1, Outcome::Applied);\n    assert_ne!(step(0).1, Outcome::Applied);\n}";
-        assert!(untraced(&wanted, "R1 to R3", half).contains(
-            &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
-        ), "accepted a refusal as the second outcome");
+        assert!(
+            untraced(&wanted, "R1 to R3", half).contains(
+                &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+            ),
+            "accepted a refusal as the second outcome"
+        );
         // Without outcomes at all, an unpinned smoke test is not a trace.
         let smoke = "\n/// R1\nfn t() {\n    assert!(step(1).1.is_some());\n    assert!(step(0).1.is_some());\n}";
-        assert!(untraced(&wanted, "R1 to R3", smoke).contains(
-            &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
-        ), "accepted a smoke test as a trace");
+        assert!(
+            untraced(&wanted, "R1 to R3", smoke).contains(
+                &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+            ),
+            "accepted a smoke test as a trace"
+        );
     }
-
 
     #[test]
     fn a_formatted_assertion_is_still_one_assertion() {
