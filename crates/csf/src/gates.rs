@@ -325,7 +325,7 @@ fn kit(s: &Slice) -> Verdict {
     }
     let crate_name = format!("{}_app", s.name.replace('-', "_"));
     let main = s.read("app/src/main.rs")?;
-    if !main.contains(&format!("csf_kit::run::<{crate_name}::")) {
+    if !rules::code_only(&main).contains(&format!("csf_kit::run::<{crate_name}::")) {
         problems.push(format!(
             "app/src/main.rs must call `csf_kit::run::<{crate_name}::...>()`, not print gate evidence itself"
         ));

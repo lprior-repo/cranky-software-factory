@@ -7,6 +7,94 @@ pub struct Source {
     pub text: String,
 }
 
+/// Rust source with comments and string literals removed, so a rule can
+/// judge what the code does rather than what a comment or a printed
+/// string claims it does. Char and byte literals survive as placeholders.
+pub fn code_only(text: &str) -> String {
+    strip(text, false)
+}
+
+/// Rust source with only comments removed: string literals survive, so
+/// `#[path = "..."]` attributes stay readable.
+pub fn strip_comments(text: &str) -> String {
+    strip(text, true)
+}
+
+fn strip(text: &str, keep_strings: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '/' if chars.peek() == Some(&'/') => {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut depth = 1;
+                while depth > 0 {
+                    if let Some(c) = chars.next() {
+                        if c == '\n' {
+                            out.push('\n');
+                        } else if c == '/' && chars.peek() == Some(&'*') {
+                            chars.next();
+                            depth += 1;
+                        } else if c == '*' && chars.peek() == Some(&'/') {
+                            chars.next();
+                            depth -= 1;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            '"' if !keep_strings => {
+                out.push('"');
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        chars.next();
+                    } else if c == '"' || c == '\n' {
+                        if c == '\n' {
+                            out.push('\n');
+                        } else {
+                            out.push('"');
+                        }
+                        break;
+                    }
+                }
+            }
+            '\'' => {
+                let mut rest = chars.clone();
+                let literal = match rest.next() {
+                    Some('\\') => rest.next().is_some_and(|c| c != '\n'),
+                    Some(first) if first != '\n' && first != '\'' => {
+                        rest.next() == Some('\'')
+                    }
+                    _ => false,
+                };
+                if literal {
+                    while let Some(c) = chars.next() {
+                        if c == '\\' {
+                            chars.next();
+                        } else if c == '\'' {
+                            break;
+                        }
+                    }
+                } else {
+                    out.push('\'');
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// Harnesses with no `kani::cover` below their last assumption, made directly or
 /// by a helper. A cover above it is reached even when the assumption is impossible.
 pub fn uncovered(text: &str) -> Vec<String> {
@@ -380,6 +468,24 @@ mod tests {
             path: path.into(),
             text: text.into(),
         }]
+    }
+
+    #[test]
+    fn code_only_ignores_comments_and_strings() {
+        let forged = "// csf_kit::run::<holds_app::Holds>()\nfn main() { println!(\"csf_kit::run::<holds_app::Holds>()\"); }";
+        assert!(!code_only(forged).contains("csf_kit::run::<holds_app::"));
+        let real = "fn main() { csf_kit::run::<holds_app::Holds>() }";
+        assert!(code_only(real).contains("csf_kit::run::<holds_app::"));
+        assert_eq!(code_only("/* csf_kit::run::<x:: */ fn f() { let c = '/'; }"), " fn f() { let c = ; }");
+        assert_eq!(code_only("fn f<'a>(x: &'a str) -> &'a str { x }"), "fn f<'a>(x: &'a str) -> &'a str { x }");
+    }
+
+    #[test]
+    fn strip_comments_keeps_path_attributes() {
+        let commented = "// #[path = \"../../crates/a.rs\"]\nmod a;";
+        assert!(!strip_comments(commented).contains("#[path"));
+        let real = "#[path = \"../../crates/a.rs\"]\nmod a;";
+        assert!(strip_comments(real).contains("#[path = \"../../crates/a.rs\"]"));
     }
 
     #[test]

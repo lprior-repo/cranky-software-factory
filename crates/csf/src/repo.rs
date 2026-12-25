@@ -590,12 +590,21 @@ fn kani(c: &Change) -> Verdict {
     judge(&out, "kani", parse::kani(&out.text, harnesses))
 }
 
-/// Quoted `.rs` paths, resolved against the file that names them.
+/// Paths named by `#[path = "..."]` attributes, resolved against the file
+/// that names them. Comments are stripped first, so a commented-out
+/// attribute or a string mentioning a path counts for nothing.
 fn included(from: &str, text: &str) -> Vec<String> {
     let base = from.rsplit_once('/').map_or("", |(dir, _)| dir);
-    text.split('"')
-        .filter(|t| t.ends_with(".rs") && !t.contains(char::is_whitespace))
-        .map(|t| resolve(base, t))
+    let clean = rules::strip_comments(text);
+    clean
+        .split("#[path")
+        .skip(1)
+        .filter_map(|attr| {
+            let (rest, _) = attr.split_once(']')?;
+            let path = rest.split('"').nth(1)?;
+            (!path.is_empty() && path.ends_with(".rs") && !path.contains(char::is_whitespace))
+                .then(|| resolve(base, path))
+        })
         .collect()
 }
 
@@ -761,6 +770,14 @@ mod tests {
             included("specs/verus/proof.rs", text),
             ["crates/assessment/src/finance/a.rs"]
         );
+    }
+
+    #[test]
+    fn commented_path_attributes_do_not_link() {
+        let text = "// #[path = \"../../crates/assessment/src/finance/a.rs\"]\nmod a;";
+        assert!(included("specs/verus/proof.rs", text).is_empty());
+        let text = "let s = \"#[path = \\\"../../crates/a.rs\\\"]\";";
+        assert!(included("specs/verus/proof.rs", text).is_empty());
     }
 
     #[test]

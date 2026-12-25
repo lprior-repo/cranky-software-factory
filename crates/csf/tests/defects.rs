@@ -150,7 +150,7 @@ const RULES: [Defect; 11] = [
     },
 ];
 
-const RUNS: [Defect; 10] = [
+const RUNS: [Defect; 11] = [
     Defect {
         gate: "lint",
         name: "unchecked indexing",
@@ -205,6 +205,15 @@ const RUNS: [Defect; 10] = [
         file: MAIN,
         from: "fn main() -> std::process::ExitCode {\n    csf_kit::run::<holds_app::Holds>()\n}",
         to: "fn main() -> std::process::ExitCode {\n    println!(\"sim machine=holds from=0 seeds=2000 trace=0 commits=1\");\n    println!(\"faults dropped=1 duplicated=1 reordered=1 crashes=1 torn=1 corrupted=1 failed_syncs=1 retries=1\");\n    println!(\"outcomes Applied=1 Refused=1\");\n    println!(\"twin machine=holds lockstep=1 concurrent=1 kills=1 duplicates=1 hangups=1\");\n    std::process::ExitCode::SUCCESS\n}",
+        verdict: "must call `csf_kit::run",
+        log: None,
+    },
+    Defect {
+        gate: "kit",
+        name: "main.rs names the kit call only in a comment",
+        file: MAIN,
+        from: "fn main() -> std::process::ExitCode {\n    csf_kit::run::<holds_app::Holds>()\n}",
+        to: "fn main() -> std::process::ExitCode {\n    // csf_kit::run::<holds_app::Holds>()\n    println!(\"csf_kit::run::<holds_app::Holds>()\");\n    std::process::ExitCode::SUCCESS\n}",
         verdict: "must call `csf_kit::run",
         log: None,
     },
