@@ -1,0 +1,18 @@
+The specification of AWS inventory v2 item `{{ inputs.bead }}` is approved and frozen. Implement it.
+
+Read `.csf/brief/{{ inputs.bead }}.md`, then `specs/tla/assessment_{{ inputs.bead }}/`, then the production code and its callers. `specs/tla/assessment_{{ inputs.bead }}/` and `specs/veil/{{ inputs.bead }}/` are frozen: any change to them is rejected.
+
+1. Production code, in the crate that already owns this behaviour.
+   - Put the decision in a small file with no I/O, clock, randomness or dependencies, so that the provers can include that same file by path. Callers gather the facts and act on the result.
+   - Use types that make illegal states impossible to build: private fields, checked constructors, enums instead of flags. Keep unknown apart from zero and from absent.
+   - No panics, no unchecked arithmetic, no `unwrap`.
+   - Connect it to the real caller. A decision that nothing calls is not done.
+2. Tests, beside the existing tests of that crate: each acceptance criterion, both sides of each boundary, and missing evidence. Mutation testing must find that every change to your code breaks a test.
+3. Proofs of the production file. Each must include it with `#[path = "../../crates/..."]`. A copy proves nothing, and the `linked` gate rejects it.
+   - `specs/verus/`: a file whose name contains `{{ inputs.bead }}`. Contracts for all inputs. See `specs/verus/proofwother01.rs`.
+   - `specs/flux/`: a file whose name contains `{{ inputs.bead }}`, with a `should_fail` canary.
+   - `verification/{{ inputs.bead }}-kani/`: a crate with its own `[workspace]`, like `verification/client-report-kani/`. Every harness needs a `kani::cover!` that is reached.
+
+Work in small steps: types, decision, tests, caller, then proofs. Run the quick gates often: `. .csf/env && csf repo gate {{ inputs.bead }} scope shortcuts lint linked`. Then `test`, then `flux verus kani`, then `mutants`.
+
+{% include "rules.md" %}

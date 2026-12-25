@@ -1,6 +1,6 @@
 The implementation of the slice `{{ inputs.slice }}` was sent back. Repair it.
 
-The reason is in the most recent stage above: a `FAIL` line from `verify` or `certify`, a `SEAL BROKEN` message, or findings from `red_team` and `judge` printed by `tally`.
+The reason is in the most recent stage above that reports a problem: a `FAIL` line from `verify` or `certify`, a `SEAL BROKEN` message, or findings from `red_team` and `judge` printed by `tally`.
 
 1. Deal with every reported problem, not only the first.
 2. For each failed gate, read its log in `.csf/logs/{{ inputs.slice }}/` before you edit. Say what the cause is, then repair the cause.
