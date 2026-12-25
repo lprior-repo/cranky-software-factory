@@ -491,63 +491,233 @@ pub fn untraced(wanted: &BTreeSet<u32>, model: &str, checks: &str) -> Vec<String
 
 /// A check shows both sides of a requirement: at least two assertions or
 /// `kani::cover!`s, and when it names outcomes, at least two distinct
-/// ones. A single refusal assertion, however well placed, is a hollow
-/// trace for a requirement that says money moves.
+/// ones it shows are reachable. A single refusal assertion, however well
+/// placed, is a hollow trace for a requirement that says money moves.
 ///
-/// An outcome only counts when it is asserted against something that was
-/// not itself written as an outcome literal: a call, or a name bound from
-/// one. Naming two outcomes through locals bound to literals exercises
-/// nothing, however assertively they are compared.
+/// Reach is positive. Only `assert_eq!(call, Outcome::X)` shows `X` is
+/// produced; `assert_ne!(call, Outcome::X)` shows only that a particular
+/// call does not produce it, so a refusal dressed as a difference reaches
+/// nothing. The call side must be a whole call or a field or local bound
+/// from one, and the outcome side must be the literal and nothing else.
+/// This rejects `assert_ne!(x, A == B)` and
+/// `assert_eq!(x, if A == B { A } else { B })`, which name two outcomes
+/// while deciding nothing.
 fn has_both_sides(block: &str) -> bool {
-    let assertions: usize = ["assert!", "assert_eq!", "assert_ne!", "kani::cover!"]
-        .iter()
-        .map(|marker| block.matches(marker).count())
-        .sum();
-    if assertions < 2 || block.contains("kani::cover!") {
-        return assertions >= 2;
+    let assertions = assertions_in(block);
+    if assertions.len() < 2 {
+        return false;
     }
-    // Names bound directly to an outcome literal, e.g.
-    // `let expected = Outcome::Applied`.
-    let mut literal: Vec<&str> = Vec::new();
+    if assertions.iter().any(|(name, _)| name == "kani::cover!") {
+        return true;
+    }
+    // Locals bound from a call, e.g. `let got = step(...)`.
+    let mut calls: Vec<String> = Vec::new();
     for line in block.lines() {
         let Some(rest) = line.trim().strip_prefix("let ") else {
             continue;
         };
-        let Some((name, rhs)) = rest.split_once(" = ") else {
+        let Some((name, rhs)) = rest.split_once('=') else {
             continue;
         };
-        if rhs.trim_start().starts_with("Outcome::") {
-            literal.push(name.split(':').next().unwrap_or(name).trim());
+        if rhs.contains('(') && !rhs.trim_start().starts_with("Outcome::") {
+            calls.push(name.split(':').next().unwrap_or(name).trim().to_owned());
         }
     }
-    let mut distinct = std::collections::BTreeSet::new();
-    for line in block.lines() {
-        if !line.contains("assert_eq!") && !line.contains("assert_ne!") {
+    let mut live = 0usize;
+    let mut pinned = 0usize;
+    let mut reached = std::collections::BTreeSet::new();
+    for (name, args) in &assertions {
+        let operands: Vec<&str> = args.iter().map(|a| a.trim()).collect();
+        let pairs: Vec<(&str, &str)> = match operands.len() {
+            0 => Vec::new(),
+            1 => vec![(operands[0], "")],
+            _ => vec![(operands[0], operands[1]), (operands[1], operands[0])],
+        };
+        // Live evidence decides something: a value the core produced
+        // against something that is not itself a comparison or a branch.
+        if pairs
+            .iter()
+            .any(|(value, other)| exercised(value, &calls) && !branching(other))
+        {
+            live += 1;
+        }
+        // A pinned comparison states what the core produced: a value it
+        // returned against a literal or a plain name.
+        if name == "assert_eq!"
+            && pairs.iter().any(|(value, expected)| {
+                exercised(value, &calls)
+                    && !branching(expected)
+                    && !exercised(expected, &calls)
+                    && exact_outcome(expected).is_none()
+            })
+        {
+            pinned += 1;
+        }
+        if name != "assert_eq!" {
             continue;
         }
-        // Live when, after dropping the macro, outcome literals and
-        // literal-bound locals, a name or call remains.
-        let live = line
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
-            .any(|word| {
-                !word.is_empty()
-                    && word != "assert_eq"
-                    && word != "assert_ne"
-                    && !word.starts_with("Outcome::")
-                    && !literal.contains(&word)
-            });
-        if live {
-            distinct.extend(
-                line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
-                    .filter(|w| w.starts_with("Outcome::")),
-            );
+        for (value, expected) in &pairs {
+            if let Some(outcome) = bare_outcome(expected) {
+                if exercised(value, &calls) {
+                    reached.insert(outcome);
+                }
+            }
         }
     }
-    distinct.len() >= 2
-        || (!distinct.is_empty()
-            && distinct.iter().all(|o| {
+    if !block.contains("Outcome::") {
+        // Without outcomes the block must still pin a concrete result, so
+        // two `assert!(call.is_some())` lines cannot pass for a trace.
+        return live >= 2 && pinned >= 1;
+    }
+    reached.len() >= 2
+        || (!reached.is_empty()
+            && reached.iter().all(|o| {
                 o.contains("Zero") || o.contains("Refused") || o.contains("Err")
             }))
+}
+
+/// Whether this expression compares or branches on other values, so it
+/// cannot itself be the value a check compared against.
+fn branching(operand: &str) -> bool {
+    const NOT_A_VALUE: [&str; 7] = ["==", "!=", "&&", "||", "if ", "match ", ".."];
+    NOT_A_VALUE.iter().any(|op| operand.contains(op))
+}
+
+/// Every assertion or cover in `text`, with its top-level arguments. A
+/// macro spread over several lines is one entry, so formatting cannot
+/// split or hide one.
+fn assertions_in(text: &str) -> Vec<(String, Vec<String>)> {
+    const MACROS: [&str; 4] = ["assert_eq!", "assert_ne!", "assert!", "kani::cover!"];
+    let chars: Vec<char> = text.chars().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let rest: String = chars[at..].iter().collect();
+        let Some((name, offset)) = MACROS
+            .iter()
+            .filter_map(|macro_name| rest.find(macro_name).map(|at| (*macro_name, at)))
+            .min_by_key(|(_, offset)| *offset)
+        else {
+            break;
+        };
+        let mut i = at + offset + name.chars().count();
+        let mut depth = 0i32;
+        let mut args = String::new();
+        let mut closed = false;
+        while i < chars.len() {
+            let c = chars[i];
+            i += 1;
+            match c {
+                '(' => {
+                    depth += 1;
+                    if depth > 1 {
+                        args.push(c);
+                    }
+                }
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        closed = true;
+                        break;
+                    }
+                    args.push(c);
+                }
+                _ => args.push(c),
+            }
+        }
+        if !closed {
+            break;
+        }
+        found.push((name.to_owned(), split_args(&args)));
+        at = i;
+    }
+    found
+}
+
+/// The arguments of a call, split on commas outside brackets and strings.
+fn split_args(args: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0i32;
+    let mut in_string = false;
+    for c in args.chars() {
+        match c {
+            '"' => {
+                in_string = !in_string;
+                current.push(c);
+            }
+            '(' | '[' | '{' if !in_string => {
+                depth += 1;
+                current.push(c);
+            }
+            ')' | ']' | '}' if !in_string => {
+                depth -= 1;
+                current.push(c);
+            }
+            ',' if depth == 0 && !in_string => parts.push(std::mem::take(&mut current)),
+            _ => current.push(c),
+        }
+    }
+    if !current.trim().is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
+/// The single outcome literal this operand is, and nothing else. A
+/// tuple of an account and an outcome counts: the outcome is then one
+/// element and the rest are literals or calls, not expressions that
+/// could smuggle in a second outcome.
+fn bare_outcome(operand: &str) -> Option<String> {
+    let operand = operand.trim();
+    if !operand.starts_with('(') || !operand.ends_with(')') {
+        return exact_outcome(operand);
+    }
+    let inner = &operand[1..operand.len() - 1];
+    let elements = split_args(inner);
+    let found: Vec<String> = elements.iter().filter_map(|e| exact_outcome(e)).collect();
+    match found.as_slice() {
+        [one] if !elements.iter().any(|e| branching(e)) => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// The operand when it is exactly one outcome literal.
+fn exact_outcome(operand: &str) -> Option<String> {
+    let operand = operand.trim();
+    match operand.strip_prefix("Outcome::") {
+        Some(tail) if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+            Some(operand.to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// Whether this operand is a value the core produced: a call, a call
+/// result's field, or a local bound from one. A comparison, boolean,
+/// branch or range expression is not: it can name two outcomes while
+/// exercising nothing.
+fn exercised(operand: &str, calls: &[String]) -> bool {
+    let operand = operand.trim();
+    const NOT_A_CALL: [&str; 7] = ["==", "!=", "&&", "||", "if ", "match ", ".."];
+    if operand.is_empty() || NOT_A_CALL.iter().any(|op| operand.contains(op)) {
+        return false;
+    }
+    is_call(operand) || calls.iter().any(|name| operand == name.as_str())
+}
+
+/// Whether this operand is a call, possibly read through fields, e.g.
+/// `step(a, cmd).1` or `retried.is_some()`.
+fn is_call(operand: &str) -> bool {
+    let mut rest = operand.trim();
+    while let Some((head, tail)) = rest.rsplit_once('.') {
+        let field = tail.trim();
+        if field.is_empty() || !field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            break;
+        }
+        rest = head.trim_end();
+    }
+    rest.ends_with(')') && rest.contains('(')
 }
 
 #[cfg(test)]
@@ -681,7 +851,7 @@ mod tests {
         assert!(requirements("nothing").is_err());
         let wanted = requirements("- R1. a\n- R2. b\n- R3. c").unwrap_or_default();
         // A bare mention is not a trace: each check needs both sides.
-        let checks = "\n/// R1\nfn t() { assert_eq!(x, Outcome::Applied); assert_eq!(y, Outcome::Insufficient); }\n/// R2\nfn u() { assert_eq!(x, Outcome::ZeroAmount); assert_eq!(y, Outcome::ZeroAmount); }\n/// R3\nfn v() { assert_eq!(x, Outcome::Applied); assert_eq!(y, Outcome::Insufficient); }";
+        let checks = "\n/// R1\nfn t() { assert_eq!(step(1).1, Outcome::Applied); assert_eq!(step(0).1, Outcome::Insufficient); }\n/// R2\nfn u() { assert_eq!(settle(0), Outcome::ZeroAmount); assert_eq!(settle(1), Outcome::ZeroAmount); }\n/// R3\nfn v() { assert_eq!(step(1).1, Outcome::Applied); assert_eq!(step(0).1, Outcome::Insufficient); }";
         assert!(untraced(&wanted, "(* R1 to R3 *)", checks).is_empty());
         // Refusals only, or one assertion, leave the requirement hollow.
         let hollow = "\n/// R1\nfn t() { assert_eq!(x, Outcome::Insufficient); }";
@@ -704,6 +874,46 @@ mod tests {
         // The same assertions against a live result trace the requirement.
         let live = "\n/// R1\nfn t() {\n    let got = step(1);\n    assert_eq!(got, Outcome::Applied);\n    assert_eq!(step(0), Outcome::Insufficient);\n}";
         assert!(!untraced(&wanted, "R1 to R3", live).contains(
+            &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+        ));
+        // A tautology that names two outcomes decides nothing.
+        for tautology in [
+            "assert_ne!(retried.is_some(), Outcome::Applied == Outcome::Insufficient);\n    assert_ne!(step(1).1, Outcome::Applied);",
+            "assert_eq!(step(1).1, if Outcome::Applied == Outcome::Insufficient { Outcome::Applied } else { Outcome::Insufficient });\n    assert_ne!(step(1).1, Outcome::Applied);",
+            "assert_eq!(Outcome::Applied == Outcome::Insufficient, step(1).1 == Outcome::Applied);\n    assert_ne!(step(1).1, Outcome::Applied);",
+        ] {
+            let block = format!("\n/// R1\nfn t() {{\n    {tautology}\n}}");
+            assert!(
+                untraced(&wanted, "R1 to R3", &block).contains(
+                    &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+                ),
+                "accepted the tautology `{tautology}`"
+            );
+        }
+        // Two reachable outcomes must both be reached, not one reached and
+        // one merely refused.
+        let half = "\n/// R1\nfn t() {\n    assert_eq!(step(1).1, Outcome::Applied);\n    assert_ne!(step(0).1, Outcome::Applied);\n}";
+        assert!(untraced(&wanted, "R1 to R3", half).contains(
+            &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+        ), "accepted a refusal as the second outcome");
+        // Without outcomes at all, an unpinned smoke test is not a trace.
+        let smoke = "\n/// R1\nfn t() {\n    assert!(step(1).1.is_some());\n    assert!(step(0).1.is_some());\n}";
+        assert!(untraced(&wanted, "R1 to R3", smoke).contains(
+            &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+        ), "accepted a smoke test as a trace");
+    }
+
+
+    #[test]
+    fn a_formatted_assertion_is_still_one_assertion() {
+        // A macro spread over lines must not count twice, nor be missed.
+        let spread = "\n/// R1\nfn t() {\n    assert_eq!(\n        step(1).1,\n        Outcome::Applied,\n    );\n    assert_eq!(\n        step(0).1,\n        Outcome::Insufficient,\n    );\n}";
+        let wanted = requirements("- R1. a\n- R2. b\n- R3. c").unwrap_or_default();
+        assert!(!untraced(&wanted, "R1 to R3", spread).contains(
+            &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+        ));
+        let single = "\n/// R1\nfn t() {\n    assert_eq!(\n        step(1).1,\n        Outcome::Applied,\n    );\n}";
+        assert!(untraced(&wanted, "R1 to R3", single).contains(
             &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
         ));
     }
