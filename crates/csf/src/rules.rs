@@ -493,26 +493,61 @@ pub fn untraced(wanted: &BTreeSet<u32>, model: &str, checks: &str) -> Vec<String
 /// `kani::cover!`s, and when it names outcomes, at least two distinct
 /// ones. A single refusal assertion, however well placed, is a hollow
 /// trace for a requirement that says money moves.
+///
+/// An outcome only counts when it is asserted against something that was
+/// not itself written as an outcome literal: a call, or a name bound from
+/// one. Naming two outcomes through locals bound to literals exercises
+/// nothing, however assertively they are compared.
 fn has_both_sides(block: &str) -> bool {
     let assertions: usize = ["assert!", "assert_eq!", "assert_ne!", "kani::cover!"]
         .iter()
         .map(|marker| block.matches(marker).count())
         .sum();
-    if assertions < 2 {
-        return false;
+    if assertions < 2 || block.contains("kani::cover!") {
+        return assertions >= 2;
     }
-    let outcomes: Vec<&str> = block
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
-        .filter(|w| w.starts_with("Outcome::"))
-        .collect();
-    if outcomes.is_empty() || block.contains("kani::cover!") {
-        return true;
+    // Names bound directly to an outcome literal, e.g.
+    // `let expected = Outcome::Applied`.
+    let mut literal: Vec<&str> = Vec::new();
+    for line in block.lines() {
+        let Some(rest) = line.trim().strip_prefix("let ") else {
+            continue;
+        };
+        let Some((name, rhs)) = rest.split_once(" = ") else {
+            continue;
+        };
+        if rhs.trim_start().starts_with("Outcome::") {
+            literal.push(name.split(':').next().unwrap_or(name).trim());
+        }
     }
-    let distinct: std::collections::BTreeSet<_> = outcomes.iter().collect();
+    let mut distinct = std::collections::BTreeSet::new();
+    for line in block.lines() {
+        if !line.contains("assert_eq!") && !line.contains("assert_ne!") {
+            continue;
+        }
+        // Live when, after dropping the macro, outcome literals and
+        // literal-bound locals, a name or call remains.
+        let live = line
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
+            .any(|word| {
+                !word.is_empty()
+                    && word != "assert_eq"
+                    && word != "assert_ne"
+                    && !word.starts_with("Outcome::")
+                    && !literal.contains(&word)
+            });
+        if live {
+            distinct.extend(
+                line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
+                    .filter(|w| w.starts_with("Outcome::")),
+            );
+        }
+    }
     distinct.len() >= 2
-        || outcomes
-            .iter()
-            .all(|o| o.contains("Zero") || o.contains("Refused") || o.contains("Err"))
+        || (!distinct.is_empty()
+            && distinct.iter().all(|o| {
+                o.contains("Zero") || o.contains("Refused") || o.contains("Err")
+            }))
 }
 
 #[cfg(test)]
@@ -661,5 +696,15 @@ mod tests {
                 "R3 is not covered by a Rust test or proof",
             ]
         );
+        // Naming outcomes through locals bound to literals exercises nothing.
+        let forged = "\n/// R1\nfn t() {\n    let expected_accepting = Outcome::Applied;\n    assert_ne!(Outcome::Insufficient, expected_accepting);\n    assert_ne!(Outcome::Insufficient, expected_accepting);\n}";
+        assert!(untraced(&wanted, "R1 to R3", forged).contains(
+            &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+        ));
+        // The same assertions against a live result trace the requirement.
+        let live = "\n/// R1\nfn t() {\n    let got = step(1);\n    assert_eq!(got, Outcome::Applied);\n    assert_eq!(step(0), Outcome::Insufficient);\n}";
+        assert!(!untraced(&wanted, "R1 to R3", live).contains(
+            &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
+        ));
     }
 }
