@@ -2,13 +2,14 @@ _version = 1
 
 # Run from a clean clone or worktree of aws-inventory-v2, at the base commit:
 #   fabro run <path to this file> --environment local -I bead=aib16 \
-#     -I tracker=<dir> -I verus=<file> -I reference=<dir>
+#     -I tracker=<dir> -I verus=<file> -I reference=<dir> -I catalog=<dir>
 # Fabro ignores an environment id named in this file, so the flag is required.
 # All inputs are required, as absolute paths: a run without them is refused.
 #   bead       the short item id
 #   tracker    the checkout where `bd` finds the tracker. Only read, never written.
 #   verus      the Verus binary this repository's proofs need
 #   reference  a finished csf project, whose Veil model authors read as an example
+#   catalog    a generated catalog/ directory. Git ignores it, so a clone has none
 
 [workflow]
 graph = "workflow.fabro"

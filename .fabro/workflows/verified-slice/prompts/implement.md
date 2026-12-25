@@ -4,7 +4,7 @@ Read, in this order: `slices/{{ inputs.slice }}/slice.md`, `tla/Spec.tla`, `tla/
 
 `slice.md`, `tla/` and `veil/` are frozen. Any change to them is rejected.
 
-Create, in `slices/{{ inputs.slice }}/`:
+Write, in `slices/{{ inputs.slice }}/`. Files that exist are placeholders that fail on purpose: replace their content, keep their package names.
 
 1. `core/`, package `{{ inputs.slice }}-core`: the pure domain.
    - Types that make illegal states impossible to build: private fields, checked constructors, enums for commands and outcomes. No I/O, clock, randomness, globals or hash maps. `vstd` is the only dependency allowed.

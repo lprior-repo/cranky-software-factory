@@ -28,7 +28,7 @@ digraph AwsInventory {
     preflight [
         label="Preflight",
         shape=parallelogram,
-        timeout="15m",
+        timeout="60m",
         max_retries=0,
         on_failure="exit",
         script="set -u
@@ -48,6 +48,13 @@ test \"${AWS_CONFIG_FILE:-}\" = /dev/null && test \"${AWS_SHARED_CREDENTIALS_FIL
 test -z \"$(env | grep -E '^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|PROFILE)=')\" || miss 'an environment without AWS credentials'
 printf '.csf/\\ntarget/\\nmutants.out*/\\n' >> \"$(git rev-parse --git-path info/exclude)\"
 for r in $(git remote); do git remote set-url --push \"$r\" no-push; done
+test \"$bad\" = 0 || exit 1
+mkdir -p catalog && cp -a --reflink=auto {{ inputs.catalog }}/. catalog/
+test -s catalog/aws-api.catalog || miss 'aws-api.catalog (input catalog)'
+git submodule update --init --depth 1 -- .local/aws-models || miss 'the AWS models submodule'
+case \"$(git submodule status -- .local/aws-models)\" in ' '*) ;; *) miss 'the AWS models at the pinned commit';; esac
+test -n \"$(git -C .local/aws-models ls-files | head -1)\" || miss 'files in the AWS models submodule'
+test -z \"$(git status --porcelain)\" || { git status --short | head; miss 'a clean tree after setup'; }
 exit $bad"
     ]
 

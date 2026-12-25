@@ -2,7 +2,7 @@ Write the formal specification for the slice `{{ inputs.slice }}`. Write no Rust
 
 Read `slices/{{ inputs.slice }}/slice.md` first. Then read `tla/` and `veil/` in the worked example.
 
-Create these files in `slices/{{ inputs.slice }}/`:
+Write these files in `slices/{{ inputs.slice }}/`. If they exist, they are placeholders that fail on purpose: replace the domain part and keep the delivery part.
 
 1. `tla/Spec.tla` and `tla/Spec.cfg`
    - Put the whole domain rule in one total function, `Apply(state, command)`, that returns the next state and an outcome. The Rust `step` must equal it later.

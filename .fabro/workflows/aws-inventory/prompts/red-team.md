@@ -12,7 +12,7 @@ Attack these:
 6. Tests that cannot fail.
 7. Regressions in the callers that this change touches.
 
-Try your attacks for real, on a copy: make a directory with `mktemp -d`, run `git archive HEAD | tar -x -C` into it, and write tests or break the code there. If you break a criterion in the copy and the tests still pass, that is a finding. Do not edit files in this repository, do not run `csf`, do not push, do not call AWS, and stay out of `{{ inputs.tracker }}`. Builds and proof tools wait in shared queues: do not kill or bypass them.
+Try your attacks for real, on a copy: make a directory with `mktemp -d`, run `git archive HEAD | tar -x -C` into it, copy `catalog/` and `.local/aws-models/` there with `cp -a --reflink=auto` because builds need them, and write tests or break the code there. If you break a criterion in the copy and the tests still pass, that is a finding. Do not edit files in this repository, do not run `csf`, do not push, do not call AWS, and stay out of `{{ inputs.tracker }}`. Builds and proof tools wait in shared queues: do not kill or bypass them.
 
 Pass `timeout_ms` to every shell command. The default is 10 seconds and the limit is 10 minutes.
 
