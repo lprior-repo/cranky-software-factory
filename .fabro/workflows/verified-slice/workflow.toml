@@ -27,3 +27,6 @@ name = "glimmer-5090"
 enabled = true
 push = false
 
+# Without this, `git status` in one stage can block the checkpoint of another.
+[run.environment.env]
+GIT_OPTIONAL_LOCKS = "0"

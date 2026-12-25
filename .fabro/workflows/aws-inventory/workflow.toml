@@ -35,3 +35,5 @@ push = false
 AWS_CONFIG_FILE = "/dev/null"
 AWS_SHARED_CREDENTIALS_FILE = "/dev/null"
 AWS_EC2_METADATA_DISABLED = "true"
+# Without this, `git status` in one stage can block the checkpoint of another.
+GIT_OPTIONAL_LOCKS = "0"
