@@ -1,0 +1,22 @@
+[package]
+name = "slice-name-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+csf-kit = { path = "../../../vendor/csf-kit" }
+slice-name-app = { path = "../app" }
+
+[[bin]]
+name = "machine"
+path = "fuzz_targets/machine.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

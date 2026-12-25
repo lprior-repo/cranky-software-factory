@@ -16,7 +16,11 @@ macro_rules! embed {
     };
 }
 
-const WORKSPACE: Files = embed!("template": "Cargo.toml", ".gitignore");
+const MANIFEST: &str = include_str!("../../../template/Cargo.toml");
+const WORKSPACE: Files = &[
+    ("Cargo.toml", MANIFEST),
+    (".gitignore", include_str!("../../../template/.gitignore")),
+];
 
 const SLICE: Files = embed!("template/slices/slice-name":
     ".gitignore",
@@ -204,7 +208,7 @@ fn missing_lints(manifest: &str) -> String {
     let present: Vec<String> = manifest.lines().map(squash).collect();
     let mut heading = None;
     let mut missing = String::new();
-    for line in WORKSPACE.iter().flat_map(|(_, text)| text.lines()) {
+    for line in MANIFEST.lines() {
         if line.starts_with('[') {
             heading = line.starts_with("[workspace.lints").then_some(line);
         } else if !line.is_empty() && !present.contains(&squash(line)) {
@@ -356,7 +360,7 @@ mod tests {
     #[test]
     fn advice_covers_only_what_is_missing() -> Checked {
         let dir = Scratch::new("partial")?;
-        let whole = include_str!("../../../template/Cargo.toml")
+        let whole = MANIFEST
             .replace("slices/*/core", "slices/one/core")
             .replace("panic = \"deny\"", "panic=\"deny\"");
         dir.write("Cargo.toml", &whole)?;

@@ -1,0 +1,19 @@
+[package]
+name = "slice-name-app"
+version = "0.1.0"
+edition = "2021"
+description = "Adapts the pure core to the deterministic shell"
+
+[lib]
+name = "slice_name_app"
+
+[[bin]]
+name = "slice-name"
+path = "src/main.rs"
+
+[dependencies]
+csf-kit = { path = "../../../vendor/csf-kit" }
+slice-name-core = { path = "../core" }
+
+[lints]
+workspace = true

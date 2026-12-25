@@ -1,0 +1,15 @@
+[package]
+name = "slice-name-flux"
+version = "0.1.0"
+edition = "2021"
+
+[package.metadata.flux]
+enabled = true
+
+[dependencies]
+flux-rs = { git = "https://github.com/flux-rs/flux.git", rev = "4d329f2" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(flux)"] }
+
+[workspace]

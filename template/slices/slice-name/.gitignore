@@ -1,0 +1,4 @@
+target/
+states/
+fuzz/corpus/
+fuzz/artifacts/
