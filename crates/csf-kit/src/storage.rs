@@ -87,7 +87,11 @@ impl SimDisk {
         }
         self.durable.append(&mut tail);
         self.fail_next_sync = false;
-        CrashEffect { lost: written - kept, kept, corrupted }
+        CrashEffect {
+            lost: written - kept,
+            kept,
+            corrupted,
+        }
     }
 }
 

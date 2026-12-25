@@ -32,11 +32,16 @@ impl Args {
     }
 
     fn number(&self, key: &str, default: u64) -> Result<u64, String> {
-        self.0.get(key).map_or(Ok(default), |v| v.parse().map_err(|_| format!("bad --{key}")))
+        self.0.get(key).map_or(Ok(default), |v| {
+            v.parse().map_err(|_| format!("bad --{key}"))
+        })
     }
 
     fn dir(&self) -> Result<PathBuf, String> {
-        self.0.get("dir").map(PathBuf::from).ok_or_else(|| "missing --dir".to_owned())
+        self.0
+            .get("dir")
+            .map(PathBuf::from)
+            .ok_or_else(|| "missing --dir".to_owned())
     }
 }
 
@@ -52,7 +57,9 @@ fn replay<M: Machine>(state_len: usize) -> Result<(), String> {
                 step_row::<M>(state, cmd)
             })
             .map_or_else(|| "-".to_owned(), |row| row::print(&row));
-        writeln!(out, "{result}").and_then(|()| out.flush()).map_err(|e| e.to_string())?;
+        writeln!(out, "{result}")
+            .and_then(|()| out.flush())
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -72,8 +79,8 @@ fn simulate<M: Machine>(args: &Args) -> Result<(), String> {
     let mut outcomes = BTreeMap::new();
     let (mut commits, mut trace) = (0, crate::wal::SEED);
     for seed in from..from.saturating_add(seeds) {
-        let report = sim::run_seed::<M>(seed, canary)
-            .map_err(|why| format!("seed {seed} failed: {why}"))?;
+        let report =
+            sim::run_seed::<M>(seed, canary).map_err(|why| format!("seed {seed} failed: {why}"))?;
         faults.add(&report.faults);
         commits += report.commits;
         for (outcome, count) in report.outcomes {
@@ -81,7 +88,10 @@ fn simulate<M: Machine>(args: &Args) -> Result<(), String> {
         }
         trace = crate::wal::fnv(trace, &report.trace.to_le_bytes());
     }
-    println!("sim machine={} from={from} seeds={seeds} trace={trace:016x} commits={commits}", M::NAME);
+    println!(
+        "sim machine={} from={from} seeds={seeds} trace={trace:016x} commits={commits}",
+        M::NAME
+    );
     println!(
         "faults dropped={} duplicated={} reordered={} crashes={} torn={} corrupted={} failed_syncs={} retries={}",
         faults.dropped, faults.duplicated, faults.reordered, faults.crashes, faults.torn,
@@ -109,10 +119,19 @@ where
             tcp::serve::<M>(&args.dir()?, port, args.number("seed", 1)?).map_err(|e| e.to_string())
         }
         "twin" => {
-            let r = twin::run::<M>(&args.dir()?, args.number("seed", 1)?, args.number("steps", 150)?)?;
+            let r = twin::run::<M>(
+                &args.dir()?,
+                args.number("seed", 1)?,
+                args.number("steps", 150)?,
+            )?;
             println!(
                 "twin machine={} lockstep={} concurrent={} kills={} duplicates={} hangups={}",
-                M::NAME, r.lockstep, r.concurrent, r.kills, r.duplicates, r.hangups
+                M::NAME,
+                r.lockstep,
+                r.concurrent,
+                r.kills,
+                r.duplicates,
+                r.hangups
             );
             Ok(())
         }

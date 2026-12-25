@@ -2,7 +2,7 @@
 
 use crate::{
     lock::{self, Lock},
-    parse,
+    new, parse,
     parse::Verdict,
     proc::{Output, Tool},
     rules::{self, Source},
@@ -43,7 +43,12 @@ const FROZEN: [&str; 6] = [
 ];
 
 /// Cheapest first, so an agent hears about simple mistakes before slow proofs start.
-pub const GATES: [Gate<Slice>; 14] = [
+pub const GATES: [Gate<Slice>; 15] = [
+    Gate {
+        name: "kit",
+        proves: "the shell is the embedded csf-kit, and main.rs calls it",
+        run: kit,
+    },
     Gate {
         name: "trace",
         proves: "every requirement reaches a model and a Rust check",
@@ -228,6 +233,117 @@ pub fn text_of(sources: &[Source]) -> String {
         .join("\n")
 }
 
+/// `rustfmt` may reflow the vendored kit, but it cannot change its meaning,
+/// so canonicalize both sides with `rustfmt --edition 2021` and compare
+/// byte for byte. No separate checksum file is needed: the kit is embedded
+/// in this binary.
+fn canonical(bytes: &[u8], label: &str) -> Result<Vec<u8>, String> {
+    let dir = env::temp_dir().join(format!("csf-kit-{label}-{}", std::process::id()));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("kit.rs");
+    fs::write(&file, bytes).map_err(|e| e.to_string())?;
+    let out = std::process::Command::new("rustfmt")
+        .args([
+            "--edition",
+            "2021",
+            "--config",
+            "skip_children=true",
+            &file.to_string_lossy(),
+        ])
+        .output()
+        .map_err(|e| format!("rustfmt is not installed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("rustfmt could not parse the {} kit", label));
+    }
+    let text = fs::read(&file).map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(text)
+}
+
+/// The shell that runs a slice must be the one `csf` embeds. Without this a
+/// slice can print the simulator and twin counters itself and be accepted.
+fn kit(s: &Slice) -> Verdict {
+    let mut problems = Vec::new();
+    let manifest = s.root.join("Cargo.toml");
+    match fs::read_to_string(&manifest) {
+        Ok(text) if text.contains("\"vendor/csf-kit\"") => {}
+        _ => problems
+            .push("Cargo.toml does not list `vendor/csf-kit` as a workspace member".to_owned()),
+    }
+    let vendor = s.root.join("vendor/csf-kit");
+    let mut found = Vec::new();
+    walk(&vendor, &mut found)?;
+    let embedded: Vec<&str> = new::KIT.iter().map(|(path, _)| *path).collect();
+    let mut seen = Vec::new();
+    let mut canonicalized = Vec::new();
+    for (path, text) in new::KIT {
+        if !path.ends_with(".rs") {
+            continue;
+        }
+        canonicalized.push((*path, canonical(text.as_bytes(), "embedded")?));
+    }
+    for (path, want) in &canonicalized {
+        let file = vendor.join(path);
+        match fs::read(&file) {
+            Ok(bytes) if canonical(&bytes, "vendored")? == *want => {
+                seen.push(path);
+            }
+            Ok(_) => problems.push(format!(
+                "vendor/csf-kit/{path} differs from the embedded kit"
+            )),
+            Err(_) => problems.push(format!("vendor/csf-kit/{path} is missing")),
+        }
+    }
+    // A `Cargo.toml` is not Rust, so it is compared byte for byte.
+    for (path, text) in new::KIT {
+        if path.ends_with(".rs") {
+            continue;
+        }
+        match fs::read_to_string(vendor.join(path)) {
+            Ok(got) if got == *text => seen.push(path),
+            Ok(_) => problems.push(format!(
+                "vendor/csf-kit/{path} differs from the embedded kit"
+            )),
+            Err(_) => problems.push(format!("vendor/csf-kit/{path} is missing")),
+        }
+    }
+    let extra: Vec<String> = found
+        .iter()
+        .filter_map(|source| {
+            source
+                .path
+                .strip_prefix(vendor.to_string_lossy().as_ref())
+                .map(|rel| rel.trim_start_matches(std::path::MAIN_SEPARATOR).to_owned())
+        })
+        .filter(|rel| !embedded.contains(&rel.as_str()))
+        .collect();
+    if !extra.is_empty() {
+        problems.push(format!(
+            "vendor/csf-kit has files outside the embedded kit: {}",
+            extra.join(", ")
+        ));
+    }
+    let crate_name = format!("{}_app", s.name.replace('-', "_"));
+    let main = s.read("app/src/main.rs")?;
+    if !main.contains(&format!("csf_kit::run::<{crate_name}::")) {
+        problems.push(format!(
+            "app/src/main.rs must call `csf_kit::run::<{crate_name}::...>()`, not print gate evidence itself"
+        ));
+    }
+    let manifest = s.read("app/Cargo.toml")?;
+    if !manifest.contains("csf-kit = { path = \"../../../vendor/csf-kit\" }") {
+        problems.push("app/Cargo.toml must depend on the vendored csf-kit by path".to_owned());
+    }
+    if problems.is_empty() {
+        Ok(format!(
+            "{} kit files match the embedded kit, main.rs calls it",
+            seen.len()
+        ))
+    } else {
+        Err(problems.join("\n     "))
+    }
+}
+
 fn trace(s: &Slice) -> Verdict {
     let wanted = rules::requirements(&s.read("slice.md")?)?;
     let model = [s.sources("tla")?, s.sources("veil")?]
@@ -298,7 +414,36 @@ fn test(s: &Slice) -> Verdict {
     judge(&out, "cargo test", parse::tests(&out.text))
 }
 
+/// The `sim` header must name this slice and the seed range, and the run
+/// must reach more than one outcome. A canned report can print counters but
+/// cannot know the machine's name from the flag it was given.
+fn sim_header(s: &Slice, text: &str) -> Result<(), String> {
+    let expected = format!("sim machine={} from=0 seeds={SIM_SEEDS} ", s.name);
+    if !text.lines().any(|line| line.starts_with(&expected)) {
+        return Err(format!(
+            "simulation did not report `machine={}` over {SIM_SEEDS} seeds",
+            s.name
+        ));
+    }
+    let outcomes = text
+        .lines()
+        .find(|line| line.starts_with("outcomes "))
+        .ok_or("simulation printed no outcomes")?;
+    let distinct = outcomes
+        .split_whitespace()
+        .skip(1)
+        .filter(|token| token.contains('=') && !token.ends_with("=0"))
+        .count();
+    if distinct < 2 {
+        return Err(format!(
+            "simulation reached {distinct} outcome(s), not a machine that decides"
+        ));
+    }
+    Ok(())
+}
+
 fn dst(s: &Slice) -> Verdict {
+    kit(s)?;
     let binary = s.binary()?;
     let sim = |log: &str| {
         s.exec(
@@ -313,6 +458,7 @@ fn dst(s: &Slice) -> Verdict {
     if first.text != second.text {
         return Err("the same seeds gave different traces".to_owned());
     }
+    sim_header(s, &first.text)?;
     let faults = [
         "commits",
         "dropped",
@@ -341,6 +487,7 @@ fn dst(s: &Slice) -> Verdict {
 }
 
 fn twin(s: &Slice) -> Verdict {
+    kit(s)?;
     let binary = s.binary()?;
     let dir = env::temp_dir().join(format!("csf-twin-{}", std::process::id()));
     let path = dir.to_string_lossy().into_owned();
@@ -350,6 +497,9 @@ fn twin(s: &Slice) -> Verdict {
         10 * MINUTE,
         &[&binary, "twin", "--dir", &path, "--seed", "7"],
     )?;
+    if !out.text.contains(&format!("twin machine={} ", s.name)) {
+        return Err(format!("twin did not report `machine={}`", s.name));
+    }
     judge(
         &out,
         "twin",

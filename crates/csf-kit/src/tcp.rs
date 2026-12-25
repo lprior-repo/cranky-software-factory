@@ -29,7 +29,9 @@ type Shared<M> = Arc<Mutex<Node<M, FileStorage>>>;
 fn answer<M: Machine>(node: &Shared<M>, line: &str) -> Option<Row> {
     let fields = row::parse(line)?;
     // A poisoned lock means a thread died mid-update. Recover from the log instead.
-    let Ok(mut node) = node.lock() else { std::process::exit(70) };
+    let Ok(mut node) = node.lock() else {
+        std::process::exit(70)
+    };
     if fields == [0] {
         return Some(M::encode_state(node.state()));
     }
@@ -41,9 +43,7 @@ fn answer<M: Machine>(node: &Shared<M>, line: &str) -> Option<Row> {
         cmd: cmd.to_vec(),
     };
     match node.handle(&request) {
-        Ok(reply) => {
-            reply.map(|r| vec![i128::from(r.client), i128::from(r.seq), r.outcome])
-        }
+        Ok(reply) => reply.map(|r| vec![i128::from(r.client), i128::from(r.seq), r.outcome]),
         Err(error) => {
             eprintln!("stopping: {error}");
             std::process::exit(70)
@@ -65,7 +65,9 @@ fn serve_one<M: Machine>(node: &Shared<M>, stream: TcpStream) -> io::Result<()> 
             return Ok(());
         }
         // Bad input closes the connection. It never reaches the log.
-        let Some(reply) = answer(node, line.trim_end()) else { return Ok(()) };
+        let Some(reply) = answer(node, line.trim_end()) else {
+            return Ok(());
+        };
         writer.write_all(format!("{}\n", row::print(&reply)).as_bytes())?;
     }
 }

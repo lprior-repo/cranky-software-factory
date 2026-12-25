@@ -45,7 +45,11 @@ impl Machine for Counter {
         (s.0 <= s.1).then_some(()).ok_or("over the limit")
     }
     fn generate(rng: &mut Rng, s: &Self::State) -> u64 {
-        if rng.chance(20) { rng.edge(s.1 - s.0) } else { rng.below(100) }
+        if rng.chance(20) {
+            rng.edge(s.1 - s.0)
+        } else {
+            rng.below(100)
+        }
     }
 }
 
@@ -94,7 +98,10 @@ fn log_recovers_the_longest_valid_prefix() {
     let (first, sum) = wal::encode(wal::SEED, &[1, 2, 3]).unwrap();
     let (second, _) = wal::encode(sum, &[4, 5]).unwrap();
     let whole = [first.clone(), second.clone()].concat();
-    assert_eq!(wal::recover(&whole, true).records, vec![vec![1, 2, 3], vec![4, 5]]);
+    assert_eq!(
+        wal::recover(&whole, true).records,
+        vec![vec![1, 2, 3], vec![4, 5]]
+    );
     for cut in first.len()..whole.len() {
         assert_eq!(wal::recover(&whole[..cut], true).valid_len, first.len());
     }
@@ -108,7 +115,10 @@ fn every_single_bit_flip_is_rejected() {
     for at in 0..bytes.len() * 8 {
         let mut bad = bytes.clone();
         bad[at / 8] ^= 1 << (at % 8);
-        assert!(wal::recover(&bad, true).records.is_empty(), "bit {at} went unnoticed");
+        assert!(
+            wal::recover(&bad, true).records.is_empty(),
+            "bit {at} went unnoticed"
+        );
     }
 }
 
@@ -116,7 +126,11 @@ fn every_single_bit_flip_is_rejected() {
 fn out_of_order_requests_are_dropped() {
     let genesis = (0, 10);
     let mut node = Node::<Counter, _>::open(SimDisk::default(), &genesis, Canary::None).unwrap();
-    let ask = |seq| Request { client: 1, seq, cmd: vec![1] };
+    let ask = |seq| Request {
+        client: 1,
+        seq,
+        cmd: vec![1],
+    };
     assert!(node.handle(&ask(0)).unwrap().is_none());
     assert!(node.handle(&ask(2)).unwrap().is_none());
     assert!(node.handle(&ask(1)).unwrap().is_some());
@@ -140,7 +154,10 @@ fn reopening_a_log_that_lies_is_an_error() {
 fn rows_have_limits() {
     assert_eq!(row::parse("1 -2 3"), Some(vec![1, -2, 3]));
     assert_eq!(row::parse("1 x"), None);
-    assert_eq!(row::parse(&"1 ".repeat(row::MAX_FIELDS)).map(|r| r.len()), Some(row::MAX_FIELDS));
+    assert_eq!(
+        row::parse(&"1 ".repeat(row::MAX_FIELDS)).map(|r| r.len()),
+        Some(row::MAX_FIELDS)
+    );
     assert_eq!(row::parse(&"1 ".repeat(row::MAX_FIELDS + 1)), None);
     assert_eq!(row::parse(&"1".repeat(row::MAX_LINE + 1)), None);
 }

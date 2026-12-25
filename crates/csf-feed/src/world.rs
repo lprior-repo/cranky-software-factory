@@ -1,6 +1,9 @@
 //! The only module that talks to `bd`, `git`, `fabro` and the disk.
 
-use crate::{config::Config, core::{catalog, Bead, Blocked, Catalog}};
+use crate::{
+    config::Config,
+    core::{catalog, Bead, Blocked, Catalog},
+};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -34,15 +37,30 @@ impl Ran {
         if self.code == 0 {
             Ok(self.out)
         } else {
-            let text = if self.err.trim().is_empty() { self.out } else { self.err };
-            let brief: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
+            let text = if self.err.trim().is_empty() {
+                self.out
+            } else {
+                self.err
+            };
+            let brief: String = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(300)
+                .collect();
             Err(format!("{what} exited {}: {brief}", self.code))
         }
     }
 }
 
 /// `timeout` owns the program, so a hung tool cannot hang the feeder.
-fn run<S: AsRef<OsStr>>(cwd: &Path, seconds: u64, program: &str, args: &[S]) -> Result<Ran, String> {
+fn run<S: AsRef<OsStr>>(
+    cwd: &Path,
+    seconds: u64,
+    program: &str,
+    args: &[S],
+) -> Result<Ran, String> {
     let output = Command::new("timeout")
         .args(["--kill-after=10", &seconds.to_string(), program])
         .args(args)
@@ -68,7 +86,11 @@ fn json(text: &str, what: &str) -> Result<Value, String> {
 }
 
 fn text(value: &Value, pointer: &str) -> Option<String> {
-    value.pointer(pointer).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
+    value
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 fn sha(text: &str) -> Result<String, String> {
@@ -98,7 +120,8 @@ impl Run {
             reason: text(value, "/status/reason").unwrap_or_default(),
             key: text(value, "/labels/csf-feed").unwrap_or_default(),
             commit: text(value, "/conclusion/final_git_commit_sha"),
-            workspace: text(value, "/sandbox/instance/runtime/working_directory").map(PathBuf::from),
+            workspace: text(value, "/sandbox/instance/runtime/working_directory")
+                .map(PathBuf::from),
         })
     }
 
@@ -109,7 +132,9 @@ impl Run {
 
 impl World<'_> {
     pub fn now(&self) -> u64 {
-        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
     }
 
     pub fn stopped(&self) -> bool {
@@ -120,10 +145,21 @@ impl World<'_> {
     pub fn free(&self) -> Result<u64, String> {
         let mut least = u64::MAX;
         for disk in &self.0.disks {
-            let place = disk.ancestors().find(|p| p.exists()).ok_or("no such disk")?;
-            let args = [OsStr::new("--output=avail"), OsStr::new("-B1"), place.as_os_str()];
+            let place = disk
+                .ancestors()
+                .find(|p| p.exists())
+                .ok_or("no such disk")?;
+            let args = [
+                OsStr::new("--output=avail"),
+                OsStr::new("-B1"),
+                place.as_os_str(),
+            ];
             let out = run(Path::new("/"), QUICK, "df", &args)?.good("df")?;
-            let free = out.lines().last().and_then(|l| l.trim().parse().ok()).ok_or("df printed no number")?;
+            let free = out
+                .lines()
+                .last()
+                .and_then(|l| l.trim().parse().ok())
+                .ok_or("df printed no number")?;
             least = least.min(free);
         }
         Ok(least)
@@ -136,37 +172,73 @@ impl World<'_> {
     }
 
     pub fn ready(&self) -> Result<Vec<Bead>, String> {
-        let out = self.bd(&["--readonly", "ready", "--json", "--limit", "0", "--brief"])?.good("bd ready")?;
+        let out = self
+            .bd(&["--readonly", "ready", "--json", "--limit", "0", "--brief"])?
+            .good("bd ready")?;
         serde_json::from_str(&out).map_err(|e| format!("bd ready printed bad JSON: {e}"))
     }
 
     pub fn blocked(&self) -> Result<Vec<Blocked>, String> {
-        let out = self.bd(&["--readonly", "blocked", "--json"])?.good("bd blocked")?;
+        let out = self
+            .bd(&["--readonly", "blocked", "--json"])?
+            .good("bd blocked")?;
         serde_json::from_str(&out).map_err(|e| format!("bd blocked printed bad JSON: {e}"))
     }
 
     pub fn show(&self, id: &str) -> Result<Bead, String> {
-        let out = self.bd(&["--readonly", "show", id, "--json"])?.good("bd show")?;
-        let found: Vec<Bead> = serde_json::from_str(&out).map_err(|e| format!("bd show printed bad JSON: {e}"))?;
-        found.into_iter().find(|b| b.id == id).ok_or_else(|| format!("bd show did not return {id}"))
+        let out = self
+            .bd(&["--readonly", "show", id, "--json"])?
+            .good("bd show")?;
+        let found: Vec<Bead> =
+            serde_json::from_str(&out).map_err(|e| format!("bd show printed bad JSON: {e}"))?;
+        found
+            .into_iter()
+            .find(|b| b.id == id)
+            .ok_or_else(|| format!("bd show did not return {id}"))
     }
 
     pub fn claim(&self, id: &str) -> Result<(), String> {
-        self.bd(&["--sandbox", "--actor", &self.0.actor, "update", id, "--claim"])?.good("bd claim").map(drop)
+        self.bd(&[
+            "--sandbox",
+            "--actor",
+            &self.0.actor,
+            "update",
+            id,
+            "--claim",
+        ])?
+        .good("bd claim")
+        .map(drop)
     }
 
     pub fn heartbeat(&self, id: &str) -> Result<(), String> {
-        self.bd(&["--sandbox", "--actor", &self.0.actor, "heartbeat", id])?.good("bd heartbeat").map(drop)
+        self.bd(&["--sandbox", "--actor", &self.0.actor, "heartbeat", id])?
+            .good("bd heartbeat")
+            .map(drop)
     }
 
     /// Guarded: an item that somebody else took or closed stays as it is (exit 13).
     pub fn release(&self, id: &str) -> Result<(), String> {
         let actor = self.0.actor.as_str();
         let ran = self.bd(&[
-            "--sandbox", "--actor", actor, "update", id, "--status", "open", "--assignee", "",
-            "--if-assignee", actor, "--if-status", "in_progress",
+            "--sandbox",
+            "--actor",
+            actor,
+            "update",
+            id,
+            "--status",
+            "open",
+            "--assignee",
+            "",
+            "--if-assignee",
+            actor,
+            "--if-status",
+            "in_progress",
         ])?;
-        if ran.code == 13 { Ok(()) } else { ran.good("bd release").map(drop) }
+        if ran.code == 13 {
+            Ok(())
+        } else {
+            ran.good("bd release").map(drop)
+        }
     }
 
     /// Everything the campaign has a ref, a candidate, an owner or a landing for.
@@ -181,17 +253,35 @@ impl World<'_> {
         for part in ["cand", "refs/campaign"] {
             let dir = root.join(part);
             for entry in fs::read_dir(&dir).map_err(|e| fail(&dir, e))? {
-                let name = entry.map_err(|e| fail(&dir, e))?.file_name().to_string_lossy().into_owned();
+                let name = entry
+                    .map_err(|e| fail(&dir, e))?
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned();
                 names.insert(name.strip_suffix(".json").unwrap_or(&name).to_owned());
             }
         }
         let landed = root.join("landed.tsv");
         let lines = fs::read_to_string(&landed).map_err(|e| fail(&landed, e))?;
-        names.extend(lines.lines().filter_map(|l| l.split('\t').next()).map(str::to_owned));
+        names.extend(
+            lines
+                .lines()
+                .filter_map(|l| l.split('\t').next())
+                .map(str::to_owned),
+        );
         let owners = root.join("owners.json");
         let listed = fs::read_to_string(&owners).map_err(|e| fail(&owners, e))?;
-        names.extend(json(&listed, "owners.json")?.as_object().into_iter().flat_map(|o| o.keys().cloned()));
-        let args = ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/campaign"];
+        names.extend(
+            json(&listed, "owners.json")?
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.keys().cloned()),
+        );
+        let args = [
+            "for-each-ref",
+            "--format=%(refname:lstrip=2)",
+            "refs/campaign",
+        ];
         let refs = run(&self.0.tracker, QUICK, &self.0.git, &args)?.good("git for-each-ref")?;
         names.extend(refs.lines().map(str::to_owned));
         names.remove("");
@@ -215,20 +305,43 @@ impl World<'_> {
                 fs::remove_dir_all(&partial).map_err(|e| e.to_string())?;
             }
             let target = partial.to_string_lossy();
-            let args = ["clone", "--quiet", "--no-tags", "--single-branch", "--branch", branch, &self.0.remote, &target];
+            let args = [
+                "clone",
+                "--quiet",
+                "--no-tags",
+                "--single-branch",
+                "--branch",
+                branch,
+                &self.0.remote,
+                &target,
+            ];
             run(parent, NETWORK, &self.0.git, &args)?.good("git clone")?;
             fs::rename(&partial, base).map_err(|e| e.to_string())?;
         }
         if !base.join(".git").is_dir() {
             return Err(format!("{} is not a clone of its own", base.display()));
         }
-        let origin = self.git(QUICK, &["config", "--get", "remote.origin.url"])?.good("git config")?;
+        let origin = self
+            .git(QUICK, &["config", "--get", "remote.origin.url"])?
+            .good("git config")?;
         if origin.trim() != self.0.remote {
-            return Err(format!("the base clone follows {}, not {}", origin.trim(), self.0.remote));
+            return Err(format!(
+                "the base clone follows {}, not {}",
+                origin.trim(),
+                self.0.remote
+            ));
         }
         let spec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-        self.git(NETWORK, &["fetch", "--quiet", "--no-tags", "origin", &spec])?.good("git fetch")?;
-        let tip = self.git(QUICK, &["rev-parse", "--verify", &format!("refs/remotes/origin/{branch}^{{commit}}")])?;
+        self.git(NETWORK, &["fetch", "--quiet", "--no-tags", "origin", &spec])?
+            .good("git fetch")?;
+        let tip = self.git(
+            QUICK,
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("refs/remotes/origin/{branch}^{{commit}}"),
+            ],
+        )?;
         let tip = sha(&tip.good("git rev-parse")?)?;
         self.rebase(&tip)?;
         Ok(tip)
@@ -236,21 +349,34 @@ impl World<'_> {
 
     /// `fabro run` may push the branch it starts from, so the push address must lead nowhere.
     fn seal(&self) -> Result<(), String> {
-        self.git(QUICK, &["remote", "set-url", "--push", "origin", NO_PUSH])?.good("git remote set-url")?;
-        let urls = self.git(QUICK, &["remote", "get-url", "--push", "--all", "origin"])?.good("git remote get-url")?;
+        self.git(QUICK, &["remote", "set-url", "--push", "origin", NO_PUSH])?
+            .good("git remote set-url")?;
+        let urls = self
+            .git(QUICK, &["remote", "get-url", "--push", "--all", "origin"])?
+            .good("git remote get-url")?;
         let remotes = self.git(QUICK, &["remote"])?.good("git remote")?;
         if urls.trim() == NO_PUSH && remotes.trim() == "origin" {
             Ok(())
         } else {
-            Err(format!("the base clone could push to {} through {}", urls.trim(), remotes.trim()))
+            Err(format!(
+                "the base clone could push to {} through {}",
+                urls.trim(),
+                remotes.trim()
+            ))
         }
     }
 
     /// Fabro takes the committed HEAD of this directory as the base of the run.
     fn rebase(&self, commit: &str) -> Result<(), String> {
         self.seal()?;
-        self.git(QUICK * 5, &["checkout", "--quiet", "--force", "-B", HERE, commit])?.good("git checkout")?;
-        self.git(QUICK * 5, &["clean", "-ffdxq"])?.good("git clean").map(drop)
+        self.git(
+            QUICK * 5,
+            &["checkout", "--quiet", "--force", "-B", HERE, commit],
+        )?
+        .good("git checkout")?;
+        self.git(QUICK * 5, &["clean", "-ffdxq"])?
+            .good("git clean")
+            .map(drop)
     }
 
     fn marker(&self) -> PathBuf {
@@ -259,7 +385,10 @@ impl World<'_> {
 
     pub fn catalog(&self, base: &str) -> Result<Catalog, String> {
         let whole = fs::metadata(self.0.catalog.join(CATALOG)).is_ok_and(|m| m.len() > 0);
-        let built = fs::read_to_string(self.marker()).ok().and_then(|t| sha(&t).ok()).filter(|_| whole);
+        let built = fs::read_to_string(self.marker())
+            .ok()
+            .and_then(|t| sha(&t).ok())
+            .filter(|_| whole);
         let changed = match &built {
             Some(built) if built != base && self.0.base.exists() => {
                 let mut args = vec!["diff", "--quiet", built, base, "--"];
@@ -280,11 +409,16 @@ impl World<'_> {
         let (place, marker) = (&self.0.catalog, self.marker());
         let [partial, old] = ["partial", "old"].map(|end| place.with_extension(end));
         if place.exists() && !place.join(CATALOG).is_file() {
-            return Err(format!("{} is not a catalog, so it is not replaced", place.display()));
+            return Err(format!(
+                "{} is not a catalog, so it is not replaced",
+                place.display()
+            ));
         }
         for line in &self.0.catalog_build {
             let words: Vec<&str> = line.split_whitespace().collect();
-            let (program, args) = words.split_first().ok_or("catalog_build has an empty command")?;
+            let (program, args) = words
+                .split_first()
+                .ok_or("catalog_build has an empty command")?;
             run(&self.0.base, NETWORK, program, args)?.good(line)?;
         }
         let made = self.0.base.join("catalog");
@@ -297,7 +431,12 @@ impl World<'_> {
                 fs::remove_dir_all(stale).map_err(|e| e.to_string())?;
             }
         }
-        let args = [OsStr::new("-a"), OsStr::new("--reflink=auto"), made.as_os_str(), partial.as_os_str()];
+        let args = [
+            OsStr::new("-a"),
+            OsStr::new("--reflink=auto"),
+            made.as_os_str(),
+            partial.as_os_str(),
+        ];
         run(&self.0.base, QUICK * 5, "cp", &args)?.good("cp")?;
         // Without the marker a half finished swap counts as stale.
         if marker.exists() {
@@ -317,22 +456,48 @@ impl World<'_> {
     /// The remote tip, without touching any clone.
     pub fn tip(&self) -> Result<String, String> {
         let name = format!("refs/heads/{}", self.0.branch);
-        sha(&run(Path::new("/"), QUICK, &self.0.git, &["ls-remote", &self.0.remote, &name])?.good("git ls-remote")?)
+        sha(&run(
+            Path::new("/"),
+            QUICK,
+            &self.0.git,
+            &["ls-remote", &self.0.remote, &name],
+        )?
+        .good("git ls-remote")?)
     }
 
     pub fn kept(&self) -> Result<BTreeSet<String>, String> {
         if !self.0.base.exists() {
             return Ok(BTreeSet::new());
         }
-        let args = ["for-each-ref", "--format=%(refname:lstrip=3)", "refs/heads/factory"];
-        Ok(self.git(QUICK, &args)?.good("git for-each-ref")?.lines().map(str::to_owned).collect())
+        let args = [
+            "for-each-ref",
+            "--format=%(refname:lstrip=3)",
+            "refs/heads/factory",
+        ];
+        Ok(self
+            .git(QUICK, &args)?
+            .good("git for-each-ref")?
+            .lines()
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Copy the result out of Fabro's workspace onto a new local branch.
     pub fn keep(&self, id: &str, base: &str, run: &Run) -> Result<(String, String), String> {
-        let commit = sha(run.commit.as_deref().ok_or("the run has no result commit")?)?;
-        let workspace = run.workspace.as_ref().ok_or("the run has no workspace")?.to_string_lossy();
-        self.git(QUICK * 5, &["fetch", "--quiet", "--no-tags", &workspace, &commit])?.good("git fetch of the result")?;
+        let commit = sha(run
+            .commit
+            .as_deref()
+            .ok_or("the run has no result commit")?)?;
+        let workspace = run
+            .workspace
+            .as_ref()
+            .ok_or("the run has no workspace")?
+            .to_string_lossy();
+        self.git(
+            QUICK * 5,
+            &["fetch", "--quiet", "--no-tags", &workspace, &commit],
+        )?
+        .good("git fetch of the result")?;
         self.git(QUICK, &["merge-base", "--is-ancestor", base, &commit])?
             .good("the result does not build on its base, git merge-base")?;
         // Fabro commits after every step, so only the content shows whether work was done.
@@ -345,7 +510,8 @@ impl World<'_> {
         let name = format!("refs/heads/{branch}");
         let old = self.git(QUICK, &["rev-parse", "--verify", "--quiet", &name])?;
         if old.code != 0 {
-            self.git(QUICK, &["update-ref", &name, &commit, UNBORN])?.good("git update-ref")?;
+            self.git(QUICK, &["update-ref", &name, &commit, UNBORN])?
+                .good("git update-ref")?;
         } else if old.out.trim() != commit {
             return Err(format!("{branch} already holds {}", old.out.trim()));
         }
@@ -362,16 +528,27 @@ impl World<'_> {
         let args = ["--json", "ps", "--all", "--label", label];
         let out = run(&self.0.state, QUICK, &self.0.fabro, &args)?.good("fabro ps")?;
         let list = json(&out, "fabro ps")?;
-        list.as_array().ok_or("fabro ps printed no list")?.iter().map(Run::read).collect()
+        list.as_array()
+            .ok_or("fabro ps printed no list")?
+            .iter()
+            .map(Run::read)
+            .collect()
     }
 
     /// A live run of ours that the saved state does not know about.
     pub fn stray(&self) -> Result<Option<String>, String> {
-        Ok(self.runs("csf=feed")?.into_iter().find(|r| !r.terminal()).map(|r| r.id))
+        Ok(self
+            .runs("csf=feed")?
+            .into_iter()
+            .find(|r| !r.terminal())
+            .map(|r| r.id))
     }
 
     pub fn find(&self, key: &str) -> Result<Option<Run>, String> {
-        Ok(self.runs(&format!("csf-feed={key}"))?.into_iter().find(|r| r.key == key))
+        Ok(self
+            .runs(&format!("csf-feed={key}"))?
+            .into_iter()
+            .find(|r| r.key == key))
     }
 
     pub fn launch(&self, id: &str, base: &str, key: &str) -> Result<String, String> {
@@ -379,19 +556,34 @@ impl World<'_> {
         let args = self.0.arguments(id, key);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = self.fabro(&args)?.good("fabro run")?;
-        text(&json(&out, "fabro run")?, "/run_id").ok_or_else(|| "fabro run printed no run id".to_owned())
+        text(&json(&out, "fabro run")?, "/run_id")
+            .ok_or_else(|| "fabro run printed no run id".to_owned())
     }
 
     pub fn start(&self, run: &str) -> Result<(), String> {
-        self.fabro(&["--json", "start", run])?.good("fabro start").map(drop)
+        self.fabro(&["--json", "start", run])?
+            .good("fabro start")
+            .map(drop)
     }
 
     pub fn inspect(&self, run: &str) -> Result<Run, String> {
-        let list = json(&self.fabro(&["--json", "inspect", run])?.good("fabro inspect")?, "fabro inspect")?;
-        let found = list.as_array().and_then(|l| l.first()).ok_or("fabro inspect printed no run")?;
+        let list = json(
+            &self
+                .fabro(&["--json", "inspect", run])?
+                .good("fabro inspect")?,
+            "fabro inspect",
+        )?;
+        let found = list
+            .as_array()
+            .and_then(|l| l.first())
+            .ok_or("fabro inspect printed no run")?;
         let found = Run::read(found)?;
         // The argument is a prefix or a workflow name, so check what came back.
-        if found.id == run { Ok(found) } else { Err(format!("fabro inspect returned {}", found.id)) }
+        if found.id == run {
+            Ok(found)
+        } else {
+            Err(format!("fabro inspect returned {}", found.id))
+        }
     }
 }
 
@@ -399,6 +591,8 @@ impl World<'_> {
 pub fn replace(path: &Path, text: &str) -> Result<(), String> {
     let twin = path.with_extension("new");
     let mut file = File::create(&twin).map_err(|e| e.to_string())?;
-    file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).map_err(|e| e.to_string())?;
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| e.to_string())?;
     fs::rename(&twin, path).map_err(|e| e.to_string())
 }

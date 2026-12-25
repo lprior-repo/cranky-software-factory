@@ -74,7 +74,11 @@ esac
 struct World(PathBuf);
 
 fn sh(cwd: &Path, script: &str) -> Result<String, Box<dyn Error>> {
-    let out = Command::new("sh").args(["-ec", script]).env("GIT_CONFIG_GLOBAL", "/dev/null").current_dir(cwd).output()?;
+    let out = Command::new("sh")
+        .args(["-ec", script])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .current_dir(cwd)
+        .output()?;
     if out.status.success() {
         Ok(String::from_utf8(out.stdout)?.trim().to_owned())
     } else {
@@ -88,7 +92,14 @@ impl World {
         if root.exists() {
             fs::remove_dir_all(&root)?;
         }
-        for dir in ["items", "runs", "state", "tracker", "campaign/cand", "campaign/refs/campaign"] {
+        for dir in [
+            "items",
+            "runs",
+            "state",
+            "tracker",
+            "campaign/cand",
+            "campaign/refs/campaign",
+        ] {
             fs::create_dir_all(root.join(dir))?;
         }
         for (name, text) in [("bd", BD), ("git", GIT), ("fabro", FABRO)] {
@@ -107,7 +118,10 @@ impl World {
         world.put("verus", "")?;
         world.put("reference", "")?;
         world.put("make-catalog", "#!/bin/sh\necho make-catalog >> \"$WORLD/log\"\n[ -e \"$WORLD/no-catalog\" ] && exit 1\nmkdir catalog && cp a catalog/aws-api.catalog\n")?;
-        fs::set_permissions(world.0.join("make-catalog"), fs::Permissions::from_mode(0o755))?;
+        fs::set_permissions(
+            world.0.join("make-catalog"),
+            fs::Permissions::from_mode(0o755),
+        )?;
         world.put("outcome", "succeeded completed\n")?;
         world.put("items/p-a", "open||task|First\n")?;
         let at = |path: &str| world.0.join(path).display().to_string();
@@ -136,7 +150,12 @@ bd='{}'\ngit='{}'\nfabro='{}'\nactor='feeder'\npoll_seconds=1\nwatch_seconds=1\n
 
     fn command(&self, name: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_csf-feed"));
-        command.arg("--config").arg(self.0.join("feed.toml")).arg(name).env("WORLD", &self.0).env("GIT_CONFIG_GLOBAL", "/dev/null");
+        command
+            .arg("--config")
+            .arg(self.0.join("feed.toml"))
+            .arg(name)
+            .env("WORLD", &self.0)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
         command
     }
 
@@ -164,7 +183,10 @@ bd='{}'\ngit='{}'\nfabro='{}'\nactor='feeder'\npoll_seconds=1\nwatch_seconds=1\n
     }
 
     fn launches(&self) -> usize {
-        self.read("log").lines().filter(|l| l.starts_with("fabro --json run ")).count()
+        self.read("log")
+            .lines()
+            .filter(|l| l.starts_with("fabro --json run "))
+            .count()
     }
 }
 
@@ -179,13 +201,26 @@ fn a_success_becomes_a_local_branch_and_nothing_is_pushed() -> Outcome {
     let w = World::new("success")?;
     let before = sh(&w.0, "git -C remote for-each-ref")?;
     let out = w.feed("once")?;
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(sh(&w.0, "git -C base show factory/a:work.txt")?, "done");
-    assert_eq!(sh(&w.0, "git -C base remote get-url --push origin")?, "no-push");
+    assert_eq!(
+        sh(&w.0, "git -C base remote get-url --push origin")?,
+        "no-push"
+    );
     assert!(w.read("items/p-a").starts_with("in_progress|feeder|"));
     assert!(w.status()?.contains("on factory/a"));
     let at = |path: &str| w.0.join(path).display().to_string();
-    let inputs = format!("-I bead=a -I tracker={} -I verus={} -I reference={} -I catalog={} ", at("tracker"), at("verus"), at("reference"), at("catalog"));
+    let inputs = format!(
+        "-I bead=a -I tracker={} -I verus={} -I reference={} -I catalog={} ",
+        at("tracker"),
+        at("verus"),
+        at("reference"),
+        at("catalog")
+    );
     assert!(w.read("log").contains(&inputs));
     assert_eq!(sh(&w.0, "git -C remote for-each-ref")?, before);
     // Released by hand but not yet reviewed: the branch keeps it from being redone.
@@ -232,7 +267,10 @@ fn a_restart_reattaches_instead_of_starting_again() -> Outcome {
     let first = w.daemon()?;
     w.until("run R1 for p-a: running")?;
     assert!(w.status()?.starts_with("feeder   running"));
-    assert!(!w.feed("once")?.status.success(), "a second feeder must be refused");
+    assert!(
+        !w.feed("once")?.status.success(),
+        "a second feeder must be refused"
+    );
     kill(first)?;
     assert!(w.status()?.starts_with("feeder   not running"));
     w.put("outcome", "succeeded completed\n")?;
@@ -282,8 +320,13 @@ fn a_refused_launch_releases_the_claim() -> Outcome {
 fn a_released_item_that_unblocks_the_most_goes_first() -> Outcome {
     let w = World::new("ranking")?;
     w.put("items/p-z", "in_progress|Lewis|task|Long chain\n")?;
-    w.put("blocked", r#"[{"id":"p-y","status":"open","blocked_by":["p-z"]}]"#)?;
-    let next = |w: &World| -> Result<String, Box<dyn Error>> { Ok(String::from_utf8(w.feed("plan")?.stdout)?) };
+    w.put(
+        "blocked",
+        r#"[{"id":"p-y","status":"open","blocked_by":["p-z"]}]"#,
+    )?;
+    let next = |w: &World| -> Result<String, Box<dyn Error>> {
+        Ok(String::from_utf8(w.feed("plan")?.stdout)?)
+    };
     assert!(next(&w)?.contains("next     p-a"));
     // Its former owner hands it back: open, with an empty assignee.
     w.put("items/p-z", "open||task|Long chain\n")?;
@@ -301,14 +344,24 @@ fn a_released_item_that_unblocks_the_most_goes_first() -> Outcome {
 #[test]
 fn the_catalog_is_rebuilt_only_when_its_inputs_change() -> Outcome {
     let w = World::new("catalog")?;
-    let builds = |w: &World| w.read("log").lines().filter(|l| *l == "make-catalog").count();
+    let builds = |w: &World| {
+        w.read("log")
+            .lines()
+            .filter(|l| *l == "make-catalog")
+            .count()
+    };
     let push = |w: &World, file: &str| {
-        let script = format!("cd seed; echo changed > {file}; git add .
-            git -c user.name=t -c user.email=t@t commit -qm next; git push -q ../remote main");
+        let script = format!(
+            "cd seed; echo changed > {file}; git add .
+            git -c user.name=t -c user.email=t@t commit -qm next; git push -q ../remote main"
+        );
         sh(&w.0, &script)
     };
     assert!(w.feed("once")?.status.success());
-    assert_eq!((builds(&w), w.read("catalog/aws-api.catalog").as_str()), (1, "one\n"));
+    assert_eq!(
+        (builds(&w), w.read("catalog/aws-api.catalog").as_str()),
+        (1, "one\n")
+    );
     push(&w, "unrelated")?;
     w.put("items/p-b", "open||task|Second\n")?;
     assert!(w.feed("once")?.status.success());
@@ -316,13 +369,22 @@ fn the_catalog_is_rebuilt_only_when_its_inputs_change() -> Outcome {
     push(&w, "a")?;
     w.put("no-catalog", "")?;
     w.put("items/p-c", "open||task|Third\n")?;
-    assert!(!w.feed("once")?.status.success(), "no run may start on a stale catalog");
+    assert!(
+        !w.feed("once")?.status.success(),
+        "no run may start on a stale catalog"
+    );
     assert!(w.read("items/p-c").starts_with("open||"));
     assert_eq!(w.launches(), 2);
     fs::remove_file(w.0.join("no-catalog"))?;
     assert!(w.feed("once")?.status.success());
-    assert_eq!((w.launches(), w.read("catalog/aws-api.catalog").as_str()), (3, "changed\n"));
-    assert_eq!(w.read("catalog.commit").trim(), sh(&w.0, "git -C remote rev-parse main")?);
+    assert_eq!(
+        (w.launches(), w.read("catalog/aws-api.catalog").as_str()),
+        (3, "changed\n")
+    );
+    assert_eq!(
+        w.read("catalog.commit").trim(),
+        sh(&w.0, "git -C remote rev-parse main")?
+    );
     Ok(())
 }
 
@@ -374,7 +436,10 @@ fn a_stop_file_ends_new_work_but_not_the_current_run() -> Outcome {
 fn low_disk_a_silent_fabro_and_a_missing_campaign_all_hold_work() -> Outcome {
     let w = World::new("hold")?;
     let config = w.read("feed.toml");
-    w.put("feed.toml", &config.replace("min_free_gb=0", "min_free_gb=9000000"))?;
+    w.put(
+        "feed.toml",
+        &config.replace("min_free_gb=0", "min_free_gb=9000000"),
+    )?;
     w.feed("once")?;
     assert!(w.status()?.contains("paused:"));
     w.put("feed.toml", &config)?;
@@ -403,7 +468,10 @@ fn a_live_run_missing_from_the_state_blocks_a_second_one() -> Outcome {
     assert_eq!(w.launches(), 1);
     assert!(w.status()?.contains("waiting for run R1"));
     w.put("state/state.json", "{broken")?;
-    assert!(!w.feed("once")?.status.success(), "a damaged state must not start afresh");
+    assert!(
+        !w.feed("once")?.status.success(),
+        "a damaged state must not start afresh"
+    );
     Ok(())
 }
 

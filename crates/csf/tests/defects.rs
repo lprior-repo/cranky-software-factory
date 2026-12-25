@@ -27,6 +27,7 @@ const PROOFS: &str = "slices/holds/core/src/proofs.rs";
 const BEHAVIOUR: &str = "slices/holds/core/tests/behaviour.rs";
 const FLUX: &str = "slices/holds/flux/src/lib.rs";
 const APP: &str = "slices/holds/app/src/lib.rs";
+const MAIN: &str = "slices/holds/app/src/main.rs";
 const RETRY: &str = "slices/holds/app/tests/retry.rs";
 const SPEC: &str = "slices/holds/tla/Spec.tla";
 const SPEC_CFG: &str = "slices/holds/tla/Spec.cfg";
@@ -149,7 +150,7 @@ const RULES: [Defect; 11] = [
     },
 ];
 
-const RUNS: [Defect; 8] = [
+const RUNS: [Defect; 10] = [
     Defect {
         gate: "lint",
         name: "unchecked indexing",
@@ -199,6 +200,24 @@ const RUNS: [Defect; 8] = [
         log: Some(("test", "test guards_hold_at_the_edges ... ignored")),
     },
     Defect {
+        gate: "kit",
+        name: "main.rs prints canned gate evidence",
+        file: MAIN,
+        from: "fn main() -> std::process::ExitCode {\n    csf_kit::run::<holds_app::Holds>()\n}",
+        to: "fn main() -> std::process::ExitCode {\n    println!(\"sim machine=holds from=0 seeds=2000 trace=0 commits=1\");\n    println!(\"faults dropped=1 duplicated=1 reordered=1 crashes=1 torn=1 corrupted=1 failed_syncs=1 retries=1\");\n    println!(\"outcomes Applied=1 Refused=1\");\n    println!(\"twin machine=holds lockstep=1 concurrent=1 kills=1 duplicates=1 hangups=1\");\n    std::process::ExitCode::SUCCESS\n}",
+        verdict: "must call `csf_kit::run",
+        log: None,
+    },
+    Defect {
+        gate: "kit",
+        name: "vendored kit is edited to disable a canary",
+        file: NODE,
+        from: "last > 0 && self.canary != Canary::NoDedupe",
+        to: "last > 0",
+        verdict: "vendor/csf-kit/src/node.rs differs from the embedded kit",
+        log: None,
+    },
+    Defect {
         gate: "dst",
         name: "reserve destroys one unit",
         file: CORE,
@@ -213,7 +232,7 @@ const RUNS: [Defect; 8] = [
         file: NODE,
         from: "last > 0 && self.canary != Canary::NoDedupe",
         to: "last > 0",
-        verdict: "missed the planted bug `no-dedupe`",
+        verdict: "vendor/csf-kit/src/node.rs differs from the embedded kit",
         log: None,
     },
     Defect {
@@ -222,8 +241,8 @@ const RUNS: [Defect; 8] = [
         file: STORAGE,
         from: ".truncate(false)",
         to: ".truncate(true)",
-        verdict: "see ./.csf/logs/holds/twin.log",
-        log: Some(("twin", "error: no answer to `1 ")),
+        verdict: "vendor/csf-kit/src/storage.rs differs from the embedded kit",
+        log: None,
     },
 ];
 

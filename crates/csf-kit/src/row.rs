@@ -22,5 +22,8 @@ pub fn parse(line: &str) -> Option<Row> {
 
 #[must_use]
 pub fn print(row: &[i128]) -> String {
-    row.iter().map(i128::to_string).collect::<Vec<_>>().join(" ")
+    row.iter()
+        .map(i128::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
 }

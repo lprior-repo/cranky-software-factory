@@ -66,7 +66,8 @@ impl Default for Config {
             prefix: "aws-inventory-v2-".into(),
             campaign: "~/.local/state/aiv2-campaign-1222".into(),
             state: "~/.local/state/csf-feed".into(),
-            workflow: "~/src/cranky-software-factory/.fabro/workflows/aws-inventory/workflow.toml".into(),
+            workflow: "~/src/cranky-software-factory/.fabro/workflows/aws-inventory/workflow.toml"
+                .into(),
             verus: "~/.local/share/verus/0.2026.12.06.d8ac11a/verus-x86-linux/verus".into(),
             reference: "~/src/cranky-software-factory/reference/holds".into(),
             catalog: "~/.local/share/csf/catalog".into(),
@@ -96,7 +97,8 @@ impl Default for Config {
 }
 
 fn expand(path: &Path, home: &Path) -> PathBuf {
-    path.strip_prefix("~").map_or_else(|_| path.to_owned(), |rest| home.join(rest))
+    path.strip_prefix("~")
+        .map_or_else(|_| path.to_owned(), |rest| home.join(rest))
 }
 
 /// Resolves links in the part of the path that exists.
@@ -124,8 +126,15 @@ impl Config {
             ("{reference}", self.reference.display().to_string()),
             ("{catalog}", self.catalog.display().to_string()),
         ];
-        let fill = |arg: &String| holes.iter().fold(arg.clone(), |arg, (hole, value)| arg.replace(hole, value));
-        ["--json".to_owned()].into_iter().chain(self.start.iter().map(fill)).collect()
+        let fill = |arg: &String| {
+            holes
+                .iter()
+                .fold(arg.clone(), |arg, (hole, value)| arg.replace(hole, value))
+        };
+        ["--json".to_owned()]
+            .into_iter()
+            .chain(self.start.iter().map(fill))
+            .collect()
     }
 
     /// The first thing a run needs that is not there.
@@ -141,7 +150,9 @@ impl Config {
         let fallback = home.join(".config/csf-feed.toml");
         let text = match path {
             Some(path) => fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
-            None if fallback.exists() => fs::read_to_string(&fallback).map_err(|e| e.to_string())?,
+            None if fallback.exists() => {
+                fs::read_to_string(&fallback).map_err(|e| e.to_string())?
+            }
             None => String::new(),
         };
         Self::parse(&text, &home)
@@ -165,7 +176,9 @@ impl Config {
             *path = expand(path, home);
         }
         for program in [&mut config.bd, &mut config.git, &mut config.fabro] {
-            *program = expand(Path::new(program), home).to_string_lossy().into_owned();
+            *program = expand(Path::new(program), home)
+                .to_string_lossy()
+                .into_owned();
         }
         config.check()?;
         Ok(config)
@@ -191,7 +204,10 @@ impl Config {
         }
         // The catalog directory gets replaced.
         let catalog = real(&self.catalog);
-        if [&base, &tracker].iter().any(|other| catalog.starts_with(other) || other.starts_with(&catalog)) {
+        if [&base, &tracker]
+            .iter()
+            .any(|other| catalog.starts_with(other) || other.starts_with(&catalog))
+        {
             return Err("the catalog overlaps a checkout".to_owned());
         }
         if self.actor.trim().is_empty() {
@@ -200,7 +216,11 @@ impl Config {
         if self.watch_seconds == 0 || self.poll_seconds == 0 || self.tries == 0 {
             return Err("tries, poll_seconds and watch_seconds must be positive".to_owned());
         }
-        if let Some(arg) = self.arguments("x", "x").iter().find(|arg| arg.contains('{')) {
+        if let Some(arg) = self
+            .arguments("x", "x")
+            .iter()
+            .find(|arg| arg.contains('{'))
+        {
             return Err(format!("start has an unknown placeholder: {arg}"));
         }
         for hole in ["{id}", "{key}"] {

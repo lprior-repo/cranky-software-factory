@@ -45,11 +45,21 @@ struct Server {
 impl Server {
     fn start(&mut self) -> io::Result<()> {
         let mut child = Command::new(std::env::current_exe()?)
-            .args(["serve", "--port", "0", "--seed", &self.seed.to_string(), "--dir"])
+            .args([
+                "serve",
+                "--port",
+                "0",
+                "--seed",
+                &self.seed.to_string(),
+                "--dir",
+            ])
             .arg(&self.dir)
             .stdout(Stdio::piped())
             .spawn()?;
-        let stdout = child.stdout.take().ok_or_else(|| io::Error::other("no stdout"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("no stdout"))?;
         let mut line = String::new();
         BufReader::new(stdout).read_line(&mut line)?;
         self.child = Some(child);
@@ -162,8 +172,16 @@ fn lockstep<M: Machine>(
         let reply = to_reply(&ask_until(&server.port, &line)?)?;
         let (next, outcome) = M::step(twin, &cmd);
         *twin = next;
-        if reply != (Reply { client: 1, seq, outcome }) {
-            return Err(format!("step {seq}: server said {reply:?}, twin says {outcome}"));
+        if reply
+            != (Reply {
+                client: 1,
+                seq,
+                outcome,
+            })
+        {
+            return Err(format!(
+                "step {seq}: server said {reply:?}, twin says {outcome}"
+            ));
         }
         let state = ask_until(&server.port, "0")?;
         if state != M::encode_state(twin) {
@@ -187,8 +205,9 @@ fn concurrent<M: Machine>(
     let workers: Vec<_> = (2..=5u32)
         .map(|client| {
             let port = Arc::clone(&server.port);
-            let cmds: Vec<Row> =
-                (0..steps).map(|_| M::encode_cmd(&M::generate(rng, twin))).collect();
+            let cmds: Vec<Row> = (0..steps)
+                .map(|_| M::encode_cmd(&M::generate(rng, twin)))
+                .collect();
             thread::spawn(move || -> Result<Acked, String> {
                 cmds.into_iter()
                     .zip(1u64..)
@@ -208,7 +227,11 @@ fn concurrent<M: Machine>(
     }
     let mut acked = Vec::new();
     for worker in workers {
-        acked.extend(worker.join().map_err(|_| "client thread died".to_owned())??);
+        acked.extend(
+            worker
+                .join()
+                .map_err(|_| "client thread died".to_owned())??,
+        );
     }
     report.concurrent += acked.len() as u64;
     Ok(acked)

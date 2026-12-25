@@ -92,7 +92,8 @@ struct World<M: Machine> {
 impl<M: Machine> World<M> {
     fn at(&mut self, delay: u64, event: Event) {
         self.order += 1;
-        self.queue.push(Reverse((self.now.saturating_add(delay), self.order)));
+        self.queue
+            .push(Reverse((self.now.saturating_add(delay), self.order)));
         self.events.insert(self.order, event);
     }
 
@@ -121,7 +122,9 @@ impl<M: Machine> World<M> {
 
     /// Issue the next command, or resend the one in flight.
     fn tick(&mut self, id: u32) {
-        let Some(client) = self.clients.get(&id) else { return };
+        let Some(client) = self.clients.get(&id) else {
+            return;
+        };
         let (issued, acked) = (client.issued.len(), client.acked.len());
         if acked as u64 >= client.goal {
             return;
@@ -135,7 +138,11 @@ impl<M: Machine> World<M> {
                 _ => self.genesis.clone(),
             };
             let cmd = M::encode_cmd(&M::generate(&mut self.rng, &state));
-            Some(Request { client: id, seq: issued as u64 + 1, cmd })
+            Some(Request {
+                client: id,
+                seq: issued as u64 + 1,
+                cmd,
+            })
         };
         let Some(request) = request else { return };
         if issued == acked {
@@ -165,7 +172,9 @@ impl<M: Machine> World<M> {
     }
 
     fn restart(&mut self) -> Result<(), String> {
-        let Some(node) = self.node.take() else { return Ok(()) };
+        let Some(node) = self.node.take() else {
+            return Ok(());
+        };
         self.node = Some(match node {
             Err(disk) => Ok(Node::open(disk, &self.genesis, self.canary)
                 .map_err(|error| format!("recovery failed: {error}"))?),
@@ -179,7 +188,9 @@ impl<M: Machine> World<M> {
         // A failed sync leaves the record unsynced and stops the node, so the
         // crash that follows can tear or rot it.
         let fail_sync = faulty && self.rng.chance(4);
-        let Some(Ok(node)) = &mut self.node else { return Ok(()) };
+        let Some(Ok(node)) = &mut self.node else {
+            return Ok(());
+        };
         node.storage_mut().fail_next_sync = fail_sync;
         let handled = node.handle(request);
         node.storage_mut().fail_next_sync = false;
@@ -262,7 +273,10 @@ impl<M: Machine> World<M> {
             if sent.cmd != entry.cmd {
                 return Err("the log holds a different command than was sent".to_owned());
             }
-            if seen.insert((entry.client, entry.seq), entry.outcome).is_some() {
+            if seen
+                .insert((entry.client, entry.seq), entry.outcome)
+                .is_some()
+            {
                 return Err("a command was committed twice".to_owned());
             }
             let cmd = M::decode_cmd(&entry.cmd).ok_or("undecodable command in the log")?;
@@ -316,7 +330,14 @@ pub fn run_seed<M: Machine>(seed: u64, canary: Canary) -> Result<Report, String>
     };
     for id in 1..=clients {
         let goal = 5 + world.rng.below(20);
-        world.clients.insert(id, Client { issued: Vec::new(), acked: Vec::new(), goal });
+        world.clients.insert(
+            id,
+            Client {
+                issued: Vec::new(),
+                acked: Vec::new(),
+                goal,
+            },
+        );
         world.at(u64::from(id), Event::Tick(id));
     }
     for _ in 0..=world.rng.below(8) {
@@ -333,10 +354,18 @@ pub fn run_seed<M: Machine>(seed: u64, canary: Canary) -> Result<Report, String>
             return Err("still busy after the event limit".to_owned());
         }
         world.now = now;
-        let Some(event) = world.events.remove(&id) else { continue };
+        let Some(event) = world.events.remove(&id) else {
+            continue;
+        };
         world.observe(id, &event);
         world.dispatch(event)?;
     }
     let (commits, outcomes) = world.check()?;
-    Ok(Report { seed, trace: world.trace, commits, outcomes, faults: world.faults })
+    Ok(Report {
+        seed,
+        trace: world.trace,
+        commits,
+        outcomes,
+        faults: world.faults,
+    })
 }

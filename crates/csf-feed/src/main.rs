@@ -32,7 +32,10 @@ fn dispatch(args: &[&str]) -> Result<(), String> {
         "status" => {
             let config = Config::load(path)?;
             let now = world::World(&config).now();
-            println!("{}", core::report(&feed::load(&config)?, feed::alive(&config), now));
+            println!(
+                "{}",
+                core::report(&feed::load(&config)?, feed::alive(&config), now)
+            );
             Ok(())
         }
         _ => Err(USAGE.to_owned()),

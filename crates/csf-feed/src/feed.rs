@@ -3,7 +3,10 @@
 
 use crate::{
     config::Config,
-    core::{claimed, hold, progress, scan, Catalog, Claim, Current, End, Graph, Holder, Progress, Record, Scan, Stage, State, View},
+    core::{
+        claimed, hold, progress, scan, Catalog, Claim, Current, End, Graph, Holder, Progress,
+        Record, Scan, Stage, State, View,
+    },
     world::{replace, World},
 };
 use std::{
@@ -77,22 +80,48 @@ pub fn plan(config: &Config) -> Result<String, String> {
     let base = world.tip()?;
     let found = survey(config, &world, &base, &state)?;
     let mut out = vec![format!("base     {base}")];
-    let held = hold(world.stopped(), world.free()?, config.min_free_gb * 1_000_000_000);
+    let held = hold(
+        world.stopped(),
+        world.free()?,
+        config.min_free_gb * 1_000_000_000,
+    );
     out.push(format!("hold     {}", held.as_deref().unwrap_or("none")));
-    out.push(format!("missing  {}", config.missing().as_deref().unwrap_or("nothing")));
+    out.push(format!(
+        "missing  {}",
+        config.missing().as_deref().unwrap_or("nothing")
+    ));
     out.push(match world.catalog(&base)? {
         Catalog::Fresh => "catalog  fresh".to_owned(),
         Catalog::Stale => "catalog  stale, will be rebuilt before the next claim".to_owned(),
-        Catalog::Unknown => "catalog  built from another commit, compared at the next refresh".to_owned(),
+        Catalog::Unknown => {
+            "catalog  built from another commit, compared at the next refresh".to_owned()
+        }
     });
     if let Some(next) = found.waiting.first() {
-        out.push(format!("command  fabro {}", config.arguments(&next.bead.id, "KEY").join(" ")));
+        out.push(format!(
+            "command  fabro {}",
+            config.arguments(&next.bead.id, "KEY").join(" ")
+        ));
     }
-    out.push(format!("next     {}", found.waiting.first().map_or("nothing eligible", |w| w.bead.id.as_str())));
+    out.push(format!(
+        "next     {}",
+        found
+            .waiting
+            .first()
+            .map_or("nothing eligible", |w| w.bead.id.as_str())
+    ));
     out.extend(found.waiting.iter().map(|w| {
-        format!("  eligible {} [{} P{}, unblocks {}] {}", w.bead.id, w.bead.kind, w.bead.priority, w.unblocks, w.bead.title)
+        format!(
+            "  eligible {} [{} P{}, unblocks {}] {}",
+            w.bead.id, w.bead.kind, w.bead.priority, w.unblocks, w.bead.title
+        )
     }));
-    out.extend(found.skipped.iter().map(|(id, why)| format!("  skipped  {id}: {why}")));
+    out.extend(
+        found
+            .skipped
+            .iter()
+            .map(|(id, why)| format!("  skipped  {id}: {why}")),
+    );
     Ok(out.join("\n"))
 }
 
@@ -101,7 +130,12 @@ impl<'a> Feed<'a> {
         // `status` holds the lock for an instant, so one refusal proves nothing.
         for _ in 0..20 {
             if let Some(held) = lock(config)? {
-                return Ok(Self { config, world: World(config), state: load(config)?, _lock: held });
+                return Ok(Self {
+                    config,
+                    world: World(config),
+                    state: load(config)?,
+                    _lock: held,
+                });
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -120,7 +154,11 @@ impl<'a> Feed<'a> {
     }
 
     fn hold(&self) -> Result<Option<String>, String> {
-        Ok(hold(self.world.stopped(), self.world.free()?, self.config.min_free_gb * 1_000_000_000))
+        Ok(hold(
+            self.world.stopped(),
+            self.world.free()?,
+            self.config.min_free_gb * 1_000_000_000,
+        ))
     }
 
     /// Run until told otherwise. With `once`, end after one item or when there is none.
@@ -137,21 +175,30 @@ impl<'a> Feed<'a> {
             };
             if once && self.state.current.is_none() && (busy || pace == Pace::Wait) {
                 return match self.state.records.last() {
-                    Some(Record { end: End::Kept { .. }, .. }) if busy => Ok(()),
+                    Some(Record {
+                        end: End::Kept { .. },
+                        ..
+                    }) if busy => Ok(()),
                     Some(last) if busy => Err(format!("{} was not kept, see status", last.id)),
                     _ => Ok(()),
                 };
             }
             if pace == Pace::Wait {
                 let live = self.state.current.is_some();
-                let seconds = if live { self.config.watch_seconds } else { self.config.poll_seconds };
+                let seconds = if live {
+                    self.config.watch_seconds
+                } else {
+                    self.config.poll_seconds
+                };
                 thread::sleep(Duration::from_secs(seconds));
             }
         }
     }
 
     fn step(&mut self) -> Result<Pace, String> {
-        let Some(current) = self.state.current.clone() else { return self.pick() };
+        let Some(current) = self.state.current.clone() else {
+            return self.pick();
+        };
         match current.stage.clone() {
             Stage::Claiming => self.claim(current),
             Stage::Launching => self.launch(current),
@@ -160,7 +207,12 @@ impl<'a> Feed<'a> {
         }
     }
 
-    fn enter(&mut self, mut current: Current, stage: Stage, message: String) -> Result<Pace, String> {
+    fn enter(
+        &mut self,
+        mut current: Current,
+        stage: Stage,
+        message: String,
+    ) -> Result<Pace, String> {
         current.stage = stage;
         self.state.current = Some(current);
         self.save(message).map(|()| Pace::Next)
@@ -175,12 +227,18 @@ impl<'a> Feed<'a> {
         }
         // Also shows that Fabro answers before anything is claimed.
         if let Some(run) = self.world.stray()? {
-            return self.save(format!("waiting for run {run}, which this state does not know")).map(|()| Pace::Wait);
+            return self
+                .save(format!(
+                    "waiting for run {run}, which this state does not know"
+                ))
+                .map(|()| Pace::Wait);
         }
         let base = self.world.refresh()?;
         self.state.scan = survey(self.config, &self.world, &base, &self.state)?;
         if self.state.scan.waiting.is_empty() {
-            return self.save("nothing eligible, will look again").map(|()| Pace::Wait);
+            return self
+                .save("nothing eligible, will look again")
+                .map(|()| Pace::Wait);
         }
         if self.world.catalog(&base)? != Catalog::Fresh {
             self.save(format!("rebuilding the catalog for {base}"))?;
@@ -193,7 +251,14 @@ impl<'a> Feed<'a> {
         // The count keeps two tries within one second apart. A shared key would reattach to the old run.
         let key = format!("{}-{since}-{}", bead.id, self.state.records.len());
         let message = format!("claiming {}", bead.id);
-        let current = Current { id: bead.id, title: bead.title, base, key, since, stage: Stage::Claiming };
+        let current = Current {
+            id: bead.id,
+            title: bead.title,
+            base,
+            key,
+            since,
+            stage: Stage::Claiming,
+        };
         self.enter(current, Stage::Claiming, message)
     }
 
@@ -221,7 +286,14 @@ impl<'a> Feed<'a> {
         }
         if let Some(reason) = self.hold()? {
             let message = format!("releasing {}: {reason}", current.id);
-            return self.enter(current, Stage::Settling { run: None, end: End::Withdrawn { reason } }, message);
+            return self.enter(
+                current,
+                Stage::Settling {
+                    run: None,
+                    end: End::Withdrawn { reason },
+                },
+                message,
+            );
         }
         match self.world.launch(&current.id, &current.base, &current.key) {
             Ok(run) => {
@@ -230,15 +302,31 @@ impl<'a> Feed<'a> {
             }
             // The run may exist even so. The label decides.
             Err(why) => match self.world.find(&current.key)? {
-                Some(run) => self.enter(current, Stage::Running { run: run.id }, format!("run exists despite: {why}")),
+                Some(run) => self.enter(
+                    current,
+                    Stage::Running { run: run.id },
+                    format!("run exists despite: {why}"),
+                ),
                 None => self.fail(current, None, format!("could not start: {why}")),
             },
         }
     }
 
-    fn fail(&mut self, current: Current, run: Option<String>, reason: String) -> Result<Pace, String> {
+    fn fail(
+        &mut self,
+        current: Current,
+        run: Option<String>,
+        reason: String,
+    ) -> Result<Pace, String> {
         let message = format!("{} failed: {reason}", current.id);
-        self.enter(current, Stage::Settling { run, end: End::Failed { reason } }, message)
+        self.enter(
+            current,
+            Stage::Settling {
+                run,
+                end: End::Failed { reason },
+            },
+            message,
+        )
     }
 
     fn watch(&mut self, current: Current, id: String) -> Result<Pace, String> {
@@ -258,11 +346,21 @@ impl<'a> Feed<'a> {
                 return match self.world.keep(&current.id, &current.base, &run) {
                     Ok((branch, commit)) => {
                         let message = format!("{} kept on {branch}", current.id);
-                        let note = beat.map(|why| format!("(claim not confirmed: {why})")).unwrap_or_default();
-                        let end = End::Kept { branch, commit, note };
+                        let note = beat
+                            .map(|why| format!("(claim not confirmed: {why})"))
+                            .unwrap_or_default();
+                        let end = End::Kept {
+                            branch,
+                            commit,
+                            note,
+                        };
                         self.enter(current, Stage::Settling { run: Some(id), end }, message)
                     }
-                    Err(why) => self.fail(current, Some(id), format!("run succeeded but was not kept: {why}")),
+                    Err(why) => self.fail(
+                        current,
+                        Some(id),
+                        format!("run succeeded but was not kept: {why}"),
+                    ),
                 }
             }
             Progress::Unstarted => {
@@ -274,7 +372,8 @@ impl<'a> Feed<'a> {
         if let Some(why) = beat {
             note = format!("{note}, claim not renewed: {why}");
         }
-        self.save(format!("run {id} for {}: {note}", current.id)).map(|()| Pace::Wait)
+        self.save(format!("run {id} for {}: {note}", current.id))
+            .map(|()| Pace::Wait)
     }
 
     fn settle(&mut self, current: Current, run: Option<String>, end: End) -> Result<Pace, String> {
@@ -286,13 +385,23 @@ impl<'a> Feed<'a> {
 
     /// Only a kept result moves on at once. Anything else waits, so a fault cannot burn the backlog.
     fn close(&mut self, current: Current, run: Option<String>, end: End) -> Result<Pace, String> {
-        let pace = if matches!(end, End::Kept { .. }) { Pace::Next } else { Pace::Wait };
+        let pace = if matches!(end, End::Kept { .. }) {
+            Pace::Next
+        } else {
+            Pace::Wait
+        };
         let message = match &end {
             End::Kept { branch, .. } => format!("{} done, result on {branch}", current.id),
             End::Failed { reason } => format!("{} failed and released: {reason}", current.id),
             End::Withdrawn { reason } => format!("{} withdrawn: {reason}", current.id),
         };
-        self.state.settle(Record { id: current.id, base: current.base, run, at: self.world.now(), end });
+        self.state.settle(Record {
+            id: current.id,
+            base: current.base,
+            run,
+            at: self.world.now(),
+            end,
+        });
         self.save(message).map(|()| pace)
     }
 }

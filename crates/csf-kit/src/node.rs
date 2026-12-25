@@ -3,12 +3,7 @@
 //! Order of effects for a new request: decide, append, sync, apply, reply.
 //! `tla/Session.tla` models this protocol.
 
-use crate::{
-    machine::Machine,
-    row::Row,
-    storage::Storage,
-    wal,
-};
+use crate::{machine::Machine, row::Row, storage::Storage, wal};
 use std::{collections::BTreeMap, io};
 
 /// Deliberate bugs. The simulator must catch every one of them.
@@ -163,14 +158,23 @@ impl<M: Machine, S: Storage> Node<M, S> {
 
     fn apply(&mut self, next: M::State, entry: &Entry) {
         self.state = next;
-        self.sessions.insert(entry.client, (entry.seq, entry.outcome));
+        self.sessions
+            .insert(entry.client, (entry.seq, entry.outcome));
         self.commits += 1;
     }
 
     /// `Ok(None)` means the request is stale, out of order or malformed, and is dropped.
     pub fn handle(&mut self, request: &Request) -> Result<Option<Reply>, NodeError> {
-        let (last, outcome) = self.sessions.get(&request.client).copied().unwrap_or((0, 0));
-        let reply = |outcome| Reply { client: request.client, seq: request.seq, outcome };
+        let (last, outcome) = self
+            .sessions
+            .get(&request.client)
+            .copied()
+            .unwrap_or((0, 0));
+        let reply = |outcome| Reply {
+            client: request.client,
+            seq: request.seq,
+            outcome,
+        };
         if request.seq == last && last > 0 && self.canary != Canary::NoDedupe {
             return Ok(Some(reply(outcome)));
         }
@@ -225,7 +229,10 @@ impl<M: Machine, S: Storage> Node<M, S> {
 /// Read a log as an auditor would, without trusting the node.
 pub fn audit<M: Machine>(bytes: &[u8]) -> Result<(M::State, Vec<Entry>), NodeError> {
     let log = wal::recover(bytes, true);
-    let (first, rest) = log.records.split_first().ok_or(NodeError::CorruptLog("empty log"))?;
+    let (first, rest) = log
+        .records
+        .split_first()
+        .ok_or(NodeError::CorruptLog("empty log"))?;
     let genesis = M::decode_state(first).ok_or(NodeError::CorruptLog("bad genesis"))?;
     let entries = rest
         .iter()

@@ -10,13 +10,16 @@ const HEADER: usize = 12;
 
 #[must_use]
 pub fn fnv(seed: u64, bytes: &[u8]) -> u64 {
-    bytes
-        .iter()
-        .fold(seed, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+    bytes.iter().fold(seed, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 fn checksum(previous: u64, len: u32, payload: &[u8]) -> u64 {
-    let hash = fnv(fnv(fnv(SEED, &previous.to_le_bytes()), &len.to_le_bytes()), payload);
+    let hash = fnv(
+        fnv(fnv(SEED, &previous.to_le_bytes()), &len.to_le_bytes()),
+        payload,
+    );
     // FNV mixes low bits poorly into high ones, so finish with an avalanche.
     let a = (hash ^ (hash >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
     a ^ (a >> 33)
@@ -29,7 +32,12 @@ pub fn encode(previous: u64, record: &[i128]) -> Option<(Vec<u8>, u64)> {
     row::parse(&text)?;
     let len = u32::try_from(text.len()).ok()?;
     let sum = checksum(previous, len, text.as_bytes());
-    let bytes = [&len.to_le_bytes()[..], &sum.to_le_bytes()[..], text.as_bytes()].concat();
+    let bytes = [
+        &len.to_le_bytes()[..],
+        &sum.to_le_bytes()[..],
+        text.as_bytes(),
+    ]
+    .concat();
     Some((bytes, sum))
 }
 
@@ -57,7 +65,11 @@ fn read_one(previous: u64, bytes: &[u8], verify: bool) -> Option<(Row, usize, u6
 /// can prove that it notices a missing checksum.
 #[must_use]
 pub fn recover(bytes: &[u8], verify: bool) -> Recovered {
-    let mut out = Recovered { records: Vec::new(), valid_len: 0, last_sum: SEED };
+    let mut out = Recovered {
+        records: Vec::new(),
+        valid_len: 0,
+        last_sum: SEED,
+    };
     // Every record consumes at least HEADER bytes, so this terminates.
     while let Some((record, used, sum)) = bytes
         .get(out.valid_len..)

@@ -44,8 +44,8 @@ const SLICE: Files = embed!("template/slices/slice-name":
     "fuzz/fuzz_targets/machine.rs",
 );
 
-/// The manifest comes last: its presence means the copy is complete.
-const KIT: Files = embed!("crates/csf-kit":
+/// The kit is embedded, so the vendor check can tell an edited shell apart.
+pub const KIT: Files = embed!("crates/csf-kit":
     "src/cli.rs",
     "src/fuzz.rs",
     "src/lib.rs",

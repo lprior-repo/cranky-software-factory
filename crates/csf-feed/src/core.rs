@@ -45,10 +45,17 @@ pub struct Graph {
 
 impl Graph {
     pub fn new(blocked: Vec<Blocked>) -> Self {
-        let mut graph = Self { waiters: BTreeMap::new(), open: BTreeSet::new() };
+        let mut graph = Self {
+            waiters: BTreeMap::new(),
+            open: BTreeSet::new(),
+        };
         for row in blocked {
             for blocker in row.blocked_by {
-                graph.waiters.entry(blocker).or_default().push(row.id.clone());
+                graph
+                    .waiters
+                    .entry(blocker)
+                    .or_default()
+                    .push(row.id.clone());
             }
             if matches!(row.status.as_str(), "open" | "in_progress") {
                 graph.open.insert(row.id);
@@ -67,7 +74,9 @@ impl Graph {
                 }
             }
         }
-        seen.into_iter().filter(|found| *found != id && self.open.contains(*found)).count()
+        seen.into_iter()
+            .filter(|found| *found != id && self.open.contains(*found))
+            .count()
     }
 }
 
@@ -102,7 +111,11 @@ impl Bead {
 #[serde(tag = "end", rename_all = "snake_case")]
 pub enum End {
     /// The result is on a local branch and waits for review. The claim stays.
-    Kept { branch: String, commit: String, note: String },
+    Kept {
+        branch: String,
+        commit: String,
+        note: String,
+    },
     /// Counts against the item for this base commit.
     Failed { reason: String },
     /// No run was judged, so this does not count.
@@ -188,13 +201,16 @@ fn plain(id: &str) -> bool {
     id.starts_with(|c: char| c.is_ascii_alphanumeric())
         && id.ends_with(|c: char| c.is_ascii_alphanumeric())
         && !id.contains("..")
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// The campaign names a slice `aib13`, `aib13.recover` or `aib13-proof`.
 fn owner<'a>(short: &str, owned: &'a BTreeSet<String>) -> Option<&'a String> {
     owned.iter().find(|name| {
-        name.strip_prefix(short).is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '.']))
+        name.strip_prefix(short)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '.']))
     })
 }
 
@@ -226,7 +242,11 @@ fn objection(bead: &Bead, view: &View) -> Option<String> {
 
 /// Chosen items first, then by how much work each one unblocks, then by priority and id.
 pub fn scan(ready: Vec<Bead>, view: &View, at: u64) -> Scan {
-    let mut found = Scan { at, base: view.base.to_owned(), ..Scan::default() };
+    let mut found = Scan {
+        at,
+        base: view.base.to_owned(),
+        ..Scan::default()
+    };
     for bead in ready {
         match objection(&bead, view) {
             None => {
@@ -239,8 +259,16 @@ pub fn scan(ready: Vec<Bead>, view: &View, at: u64) -> Scan {
     }
     found.waiting.sort_by_cached_key(|w| {
         let short = w.bead.id.strip_prefix(view.prefix).unwrap_or(&w.bead.id);
-        let place = view.first.iter().position(|f| f == short || *f == w.bead.id);
-        (place.unwrap_or(usize::MAX), Reverse(w.unblocks), w.bead.priority, w.bead.id.clone())
+        let place = view
+            .first
+            .iter()
+            .position(|f| f == short || *f == w.bead.id);
+        (
+            place.unwrap_or(usize::MAX),
+            Reverse(w.unblocks),
+            w.bead.priority,
+            w.bead.id.clone(),
+        )
     });
     found
 }
@@ -275,7 +303,10 @@ pub fn claimed(holder: &Holder, error: Option<&str>) -> Claim {
     match holder {
         Holder::Me => Claim::Won,
         Holder::Other(who) => Claim::Drop(format!("contention: held by {who}")),
-        Holder::Nobody => Claim::Drop(format!("claim did not take: {}", error.unwrap_or("no error"))),
+        Holder::Nobody => Claim::Drop(format!(
+            "claim did not take: {}",
+            error.unwrap_or("no error")
+        )),
     }
 }
 
@@ -293,7 +324,9 @@ pub fn progress(kind: &str, reason: &str) -> Progress {
     match (kind, reason) {
         ("submitted", _) => Progress::Unstarted,
         ("succeeded", "completed") => Progress::Succeeded,
-        ("succeeded" | "failed" | "dead", _) => Progress::Failed(format!("run ended {kind} ({reason})")),
+        ("succeeded" | "failed" | "dead", _) => {
+            Progress::Failed(format!("run ended {kind} ({reason})"))
+        }
         ("blocked" | "paused" | "pending", _) => Progress::Live(format!("{kind}, needs a person")),
         _ => Progress::Live(kind.to_owned()),
     }
@@ -304,7 +337,11 @@ pub fn hold(stop: bool, free: u64, floor: u64) -> Option<String> {
     if stop {
         Some("stop file present, taking no new work".to_owned())
     } else if free < floor {
-        Some(format!("paused: {} GB free, need {} GB", free / 1_000_000_000, floor / 1_000_000_000))
+        Some(format!(
+            "paused: {} GB free, need {} GB",
+            free / 1_000_000_000,
+            floor / 1_000_000_000
+        ))
     } else {
         None
     }
@@ -335,21 +372,52 @@ pub fn report(state: &State, alive: bool, now: u64) -> String {
                 Stage::Running { run } => format!("run {run}"),
                 Stage::Settling { .. } => "settling".to_owned(),
             };
-            format!("current  {} {stage}, {} so far: {}", c.id, ago(now, c.since), c.title)
+            format!(
+                "current  {} {stage}, {} so far: {}",
+                c.id,
+                ago(now, c.since),
+                c.title
+            )
         }
     });
-    out.push(format!("waiting  {} at scan {} ago", state.scan.waiting.len(), ago(now, state.scan.at)));
-    out.extend(state.scan.waiting.iter().map(|w| format!("  {} unblocks {}: {}", w.bead.id, w.unblocks, w.bead.title)));
+    out.push(format!(
+        "waiting  {} at scan {} ago",
+        state.scan.waiting.len(),
+        ago(now, state.scan.at)
+    ));
+    out.extend(
+        state
+            .scan
+            .waiting
+            .iter()
+            .map(|w| format!("  {} unblocks {}: {}", w.bead.id, w.unblocks, w.bead.title)),
+    );
     out.push(format!("skipped  {}", state.scan.skipped.len()));
-    out.extend(state.scan.skipped.iter().map(|(id, why)| format!("  {id}: {why}")));
+    out.extend(
+        state
+            .scan
+            .skipped
+            .iter()
+            .map(|(id, why)| format!("  {id}: {why}")),
+    );
     out.push("results  newest first".to_owned());
     out.extend(state.records.iter().rev().take(10).map(|r| {
         let end = match &r.end {
-            End::Kept { branch, commit, note } => format!("kept {commit} on {branch} {note}"),
+            End::Kept {
+                branch,
+                commit,
+                note,
+            } => format!("kept {commit} on {branch} {note}"),
             End::Failed { reason } => format!("failed: {reason}"),
             End::Withdrawn { reason } => format!("withdrawn: {reason}"),
         };
-        format!("  {} {} ago, run {}: {}", r.id, ago(now, r.at), r.run.as_deref().unwrap_or("none"), end.trim_end())
+        format!(
+            "  {} {} ago, run {}: {}",
+            r.id,
+            ago(now, r.at),
+            r.run.as_deref().unwrap_or("none"),
+            end.trim_end()
+        )
     }));
     out.join("\n")
 }
@@ -359,7 +427,14 @@ mod tests {
     use super::*;
 
     fn bead(id: &str, kind: &str, title: &str) -> Bead {
-        Bead { id: id.into(), title: title.into(), kind: kind.into(), status: "open".into(), assignee: None, priority: 2 }
+        Bead {
+            id: id.into(),
+            title: title.into(),
+            kind: kind.into(),
+            status: "open".into(),
+            assignee: None,
+            priority: 2,
+        }
     }
 
     fn set(names: &[&str]) -> BTreeSet<String> {
@@ -368,21 +443,41 @@ mod tests {
 
     fn failed(id: &str, base: &str) -> Record {
         let end = End::Failed { reason: "x".into() };
-        Record { id: id.into(), base: base.into(), run: None, at: 0, end }
+        Record {
+            id: id.into(),
+            base: base.into(),
+            run: None,
+            at: 0,
+            end,
+        }
     }
 
     fn waiting(ready: Vec<Bead>, records: &[Record], owned: &[&str], kept: &[&str]) -> Vec<String> {
         let (owned, kept) = (set(owned), set(kept));
         let graph = Graph::new(Vec::new());
         let view = View {
-            base: "b1", prefix: "p-", tries: 2, records, owned: &owned, kept: &kept, first: &[], graph: &graph,
+            base: "b1",
+            prefix: "p-",
+            tries: 2,
+            records,
+            owned: &owned,
+            kept: &kept,
+            first: &[],
+            graph: &graph,
         };
-        scan(ready, &view, 0).waiting.into_iter().map(|w| w.bead.id).collect()
+        scan(ready, &view, 0)
+            .waiting
+            .into_iter()
+            .map(|w| w.bead.id)
+            .collect()
     }
 
     #[test]
     fn takes_only_unheld_work_items() {
-        let held = Bead { assignee: Some("someone".into()), ..bead("p-held", "task", "t") };
+        let held = Bead {
+            assignee: Some("someone".into()),
+            ..bead("p-held", "task", "t")
+        };
         let ready = vec![
             bead("p-epic", "epic", "t"),
             bead("p-rev", "task", "Independent review: x"),
@@ -398,7 +493,11 @@ mod tests {
     }
 
     fn blocked(id: &str, status: &str, by: &[&str]) -> Blocked {
-        Blocked { id: id.into(), status: status.into(), blocked_by: by.iter().map(|b| (*b).to_owned()).collect() }
+        Blocked {
+            id: id.into(),
+            status: status.into(),
+            blocked_by: by.iter().map(|b| (*b).to_owned()).collect(),
+        }
     }
 
     #[test]
@@ -413,44 +512,94 @@ mod tests {
             blocked("p-x", "open", &["p-y", "p-m"]),
             blocked("p-y", "open", &["p-x"]),
         ]);
-        assert_eq!(["p-a", "p-m", "p-x", "p-none"].map(|id| graph.unblocks(id)), [4, 2, 1, 0]);
-        let urgent = Bead { priority: 0, ..bead("p-u", "task", "t") };
-        let ready = || ["p-t", "p-s", "p-m", "p-a"].map(|id| bead(id, "task", "t")).into_iter().chain([urgent.clone()]);
+        assert_eq!(
+            ["p-a", "p-m", "p-x", "p-none"].map(|id| graph.unblocks(id)),
+            [4, 2, 1, 0]
+        );
+        let urgent = Bead {
+            priority: 0,
+            ..bead("p-u", "task", "t")
+        };
+        let ready = || {
+            ["p-t", "p-s", "p-m", "p-a"]
+                .map(|id| bead(id, "task", "t"))
+                .into_iter()
+                .chain([urgent.clone()])
+        };
         let none = BTreeSet::new();
         let order = |first: &[&str]| -> Vec<String> {
             let first: Vec<String> = first.iter().map(|f| (*f).to_owned()).collect();
             let view = View {
-                base: "b", prefix: "p-", tries: 2, records: &[], owned: &none, kept: &none, first: &first, graph: &graph,
+                base: "b",
+                prefix: "p-",
+                tries: 2,
+                records: &[],
+                owned: &none,
+                kept: &none,
+                first: &first,
+                graph: &graph,
             };
-            scan(ready().collect(), &view, 0).waiting.into_iter().map(|w| w.bead.id).collect()
+            scan(ready().collect(), &view, 0)
+                .waiting
+                .into_iter()
+                .map(|w| w.bead.id)
+                .collect()
         };
         assert_eq!(order(&[]), ["p-a", "p-m", "p-u", "p-s", "p-t"]);
-        assert_eq!(order(&["t", "absent", "p-m"]), ["p-t", "p-m", "p-a", "p-u", "p-s"]);
+        assert_eq!(
+            order(&["t", "absent", "p-m"]),
+            ["p-t", "p-m", "p-a", "p-u", "p-s"]
+        );
     }
 
     #[test]
     fn campaign_names_match_whole_ids_only() {
-        let ready = ["aib1", "aib13", "aib2", "aib3", "aib4"].map(|n| bead(&format!("p-{n}"), "task", "t"));
-        let left = waiting(ready.to_vec(), &[], &["aib13", "aib2.recover", "aib3-proof"], &["aib4"]);
+        let ready =
+            ["aib1", "aib13", "aib2", "aib3", "aib4"].map(|n| bead(&format!("p-{n}"), "task", "t"));
+        let left = waiting(
+            ready.to_vec(),
+            &[],
+            &["aib13", "aib2.recover", "aib3-proof"],
+            &["aib4"],
+        );
         assert_eq!(left, ["p-aib1"]);
     }
 
     #[test]
     fn two_failures_block_an_item_until_the_base_moves() {
         let ready = || vec![bead("p-a", "task", "t")];
-        let old = [failed("p-a", "b0"), failed("p-a", "b0"), failed("p-a", "b1")];
+        let old = [
+            failed("p-a", "b0"),
+            failed("p-a", "b0"),
+            failed("p-a", "b1"),
+        ];
         assert_eq!(waiting(ready(), &old, &[], &[]), ["p-a"]);
-        assert!(waiting(ready(), &[failed("p-a", "b1"), failed("p-a", "b1")], &[], &[]).is_empty());
+        assert!(waiting(
+            ready(),
+            &[failed("p-a", "b1"), failed("p-a", "b1")],
+            &[],
+            &[]
+        )
+        .is_empty());
         let end = End::Withdrawn { reason: "x".into() };
-        let free = Record { end, ..failed("p-a", "b1") };
-        assert_eq!(waiting(ready(), &[free.clone(), free.clone(), free], &[], &[]), ["p-a"]);
+        let free = Record {
+            end,
+            ..failed("p-a", "b1")
+        };
+        assert_eq!(
+            waiting(ready(), &[free.clone(), free.clone(), free], &[], &[]),
+            ["p-a"]
+        );
     }
 
     #[test]
     fn only_a_fresh_read_naming_us_wins_a_claim() {
         let mut item = bead("p-a", "task", "t");
         assert_eq!(item.holder("me"), Holder::Nobody);
-        assert!(matches!(claimed(&item.holder("me"), Some("locked")), Claim::Drop(_)));
+        assert!(matches!(
+            claimed(&item.holder("me"), Some("locked")),
+            Claim::Drop(_)
+        ));
         item.status = "in_progress".into();
         item.assignee = Some("me".into());
         assert_eq!(claimed(&item.holder("me"), Some("timeout")), Claim::Won);
@@ -464,10 +613,19 @@ mod tests {
     #[test]
     fn only_a_completed_run_succeeds() {
         assert_eq!(progress("succeeded", "completed"), Progress::Succeeded);
-        for (kind, reason) in [("succeeded", "partial_success"), ("failed", "cancelled"), ("dead", "")] {
-            assert!(matches!(progress(kind, reason), Progress::Failed(_)), "{kind}");
+        for (kind, reason) in [
+            ("succeeded", "partial_success"),
+            ("failed", "cancelled"),
+            ("dead", ""),
+        ] {
+            assert!(
+                matches!(progress(kind, reason), Progress::Failed(_)),
+                "{kind}"
+            );
         }
-        for kind in ["running", "runnable", "starting", "blocked", "paused", "removing", "new-kind"] {
+        for kind in [
+            "running", "runnable", "starting", "blocked", "paused", "removing", "new-kind",
+        ] {
             assert!(matches!(progress(kind, ""), Progress::Live(_)), "{kind}");
         }
     }
