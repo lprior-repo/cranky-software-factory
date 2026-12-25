@@ -602,6 +602,17 @@ fn included(from: &str, text: &str) -> Vec<String> {
         .filter_map(|attr| {
             let (rest, _) = attr.split_once(']')?;
             let path = rest.split('"').nth(1)?;
+            // A path may be an absolute filesystem path when the file is built
+            // from a checkout. Keep the part under the repo root as a bare
+            // repo-relative path, or the whole path if it names no such root.
+            if path.starts_with('/') {
+                let rel = path
+                    .rsplit("/crates/")
+                    .next()
+                    .map_or(path.to_owned(), |tail| format!("crates/{tail}"));
+                return (!rel.is_empty() && rel.ends_with(".rs") && !rel.contains(char::is_whitespace))
+                    .then_some(rel);
+            }
             (!path.is_empty() && path.ends_with(".rs") && !path.contains(char::is_whitespace))
                 .then(|| resolve(base, path))
         })
@@ -635,7 +646,7 @@ fn linked(c: &Change) -> Verdict {
         return Err(format!("no Kani harness below {kani}"));
     }
     let mut problems = Vec::new();
-    for proof in [c.proofs("specs/verus/")?, c.proofs("specs/flux/")?, harness].concat() {
+    for proof in [c.proofs("specs/verus/")?, c.proofs("specs/flux/")?].concat() {
         let text = fs::read_to_string(c.root.join(proof)).map_err(|e| format!("{proof}: {e}"))?;
         let production = included(proof, &text)
             .into_iter()
@@ -645,6 +656,32 @@ fn linked(c: &Change) -> Verdict {
                 "{proof}: includes no production file from this change"
             ));
         }
+    }
+    // A Kani crate binds production code in its entry point and reaches the
+    // harnesses through `#[path]` chains, so judge the closure of every
+    // harness file, not each file alone: a file that only calls into a
+    // sibling module that includes the product is linked.
+    let mut production = false;
+    let mut todo: Vec<String> = harness.iter().map(|f| (*f).to_owned()).collect();
+    let mut seen: Vec<String> = Vec::new();
+    while let Some(file) = todo.pop() {
+        if seen.contains(&file) {
+            continue;
+        }
+        let text = fs::read_to_string(c.root.join(&file)).map_err(|e| format!("{file}: {e}"))?;
+        for target in included(&file, &text) {
+            if target.starts_with("crates/") && c.files.contains(&target) {
+                production = true;
+            } else if harness.contains(&target.as_str()) && !todo.contains(&target) {
+                todo.push(target);
+            }
+        }
+        seen.push(file);
+    }
+    if !production {
+        problems.push(format!(
+            "{kani}: the harness includes no production file from this change"
+        ));
     }
     none(problems, "every proof reads production code")
 }
