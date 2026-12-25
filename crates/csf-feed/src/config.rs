@@ -25,13 +25,15 @@ pub struct Config {
     pub verus: PathBuf,
     /// Finished project that the workflow shows as an example.
     pub reference: PathBuf,
+    /// Generated `catalog/` of the target repository. Git ignores it, so a clone has none.
+    pub catalog: PathBuf,
     /// Name the claims are made under. Nobody else may use it.
     pub actor: String,
     pub bd: String,
     pub git: String,
     pub fabro: String,
     /// Arguments that start a run. `{id}` (without the prefix), `{key}`, `{workflow}`, `{tracker}`,
-    /// `{verus}` and `{reference}` are filled in.
+    /// `{verus}`, `{reference}` and `{catalog}` are filled in.
     pub start: Vec<String>,
     /// Items to take ahead of the ranking, in this order, with or without the prefix.
     pub first: Vec<String>,
@@ -47,7 +49,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         let start = "run --detach --environment local --label csf=feed --label csf-feed={key} \
-            -I bead={id} -I tracker={tracker} -I verus={verus} -I reference={reference} {workflow}";
+            -I bead={id} -I tracker={tracker} -I verus={verus} -I reference={reference} \
+            -I catalog={catalog} {workflow}";
         Self {
             tracker: "~/src/aws-inventory-v2".into(),
             base: "~/.local/share/csf/aws-inventory-v2".into(),
@@ -59,6 +62,7 @@ impl Default for Config {
             workflow: "~/src/cranky-software-factory/.fabro/workflows/aws-inventory/workflow.toml".into(),
             verus: "~/.local/share/verus/0.2026.12.06.d8ac11a/verus-x86-linux/verus".into(),
             reference: "~/src/cranky-software-factory/reference/holds".into(),
+            catalog: "~/.local/share/csf/catalog".into(),
             actor: "csf-feed".into(),
             bd: "bd".into(),
             git: "git".into(),
@@ -101,6 +105,7 @@ impl Config {
             ("{tracker}", self.tracker.display().to_string()),
             ("{verus}", self.verus.display().to_string()),
             ("{reference}", self.reference.display().to_string()),
+            ("{catalog}", self.catalog.display().to_string()),
         ];
         let fill = |arg: &String| holes.iter().fold(arg.clone(), |arg, (hole, value)| arg.replace(hole, value));
         ["--json".to_owned()].into_iter().chain(self.start.iter().map(fill)).collect()
@@ -108,7 +113,7 @@ impl Config {
 
     /// The first thing a run needs that is not there.
     pub fn missing(&self) -> Option<String> {
-        [&self.workflow, &self.verus, &self.reference]
+        [&self.workflow, &self.verus, &self.reference, &self.catalog]
             .into_iter()
             .find(|path| !path.exists())
             .map(|path| format!("{} does not exist", path.display()))
@@ -135,6 +140,7 @@ impl Config {
             &mut config.workflow,
             &mut config.verus,
             &mut config.reference,
+            &mut config.catalog,
         ]
         .into_iter()
         .chain(&mut config.disks)
@@ -151,7 +157,15 @@ impl Config {
     /// The base clone gets reset, so it must never touch the tracker checkout.
     fn check(&self) -> Result<(), String> {
         let (base, tracker) = (real(&self.base), real(&self.tracker));
-        let paths = [&self.base, &self.tracker, &self.state, &self.workflow, &self.verus, &self.reference];
+        let paths = [
+            &self.base,
+            &self.tracker,
+            &self.state,
+            &self.workflow,
+            &self.verus,
+            &self.reference,
+            &self.catalog,
+        ];
         if paths.iter().any(|p| !p.is_absolute()) {
             return Err("paths must be absolute or start with ~/".to_owned());
         }

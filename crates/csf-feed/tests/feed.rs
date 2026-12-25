@@ -106,6 +106,7 @@ impl World {
         world.put("workflow.toml", "")?;
         world.put("verus", "")?;
         world.put("reference", "")?;
+        world.put("catalog", "")?;
         world.put("outcome", "succeeded completed\n")?;
         world.put("items/p-a", "open||task|First\n")?;
         let at = |path: &str| world.0.join(path).display().to_string();
@@ -113,9 +114,10 @@ impl World {
             "tracker='{}'\nbase='{}'\nremote='{}'\nprefix='p-'\ncampaign='{}'\nstate='{}'\nworkflow='{}'
 verus='{}'
 reference='{}'
+catalog='{}'
 bd='{}'\ngit='{}'\nfabro='{}'\nactor='feeder'\npoll_seconds=1\nwatch_seconds=1\nmin_free_gb=0\ndisks=['{}']\n",
             at("tracker"), at("base"), at("remote"), at("campaign"), at("state"), at("workflow.toml"),
-            at("verus"), at("reference"),
+            at("verus"), at("reference"), at("catalog"),
             at("bd"), at("git"), at("fabro"), at("state"),
         ))?;
         Ok(world)
@@ -180,7 +182,7 @@ fn a_success_becomes_a_local_branch_and_nothing_is_pushed() -> Outcome {
     assert!(w.read("items/p-a").starts_with("in_progress|feeder|"));
     assert!(w.status()?.contains("on factory/a"));
     let at = |path: &str| w.0.join(path).display().to_string();
-    let inputs = format!("-I bead=a -I tracker={} -I verus={} -I reference={} ", at("tracker"), at("verus"), at("reference"));
+    let inputs = format!("-I bead=a -I tracker={} -I verus={} -I reference={} -I catalog={} ", at("tracker"), at("verus"), at("reference"), at("catalog"));
     assert!(w.read("log").contains(&inputs));
     assert_eq!(sh(&w.0, "git -C remote for-each-ref")?, before);
     // Released by hand but not yet reviewed: the branch keeps it from being redone.
