@@ -23,7 +23,9 @@ name = "glimmer-5090"
 "glimmer-5090" = ["gpu3090:glimmer-3090"]
 "glimmer-3090" = ["gpu5090:glimmer-5090"]
 
-# The result stays on the local branch fabro/run/<id>. Nothing is pushed.
+# The result stays on the local branch fabro/run/<id>, and no stage pushes it.
+# `fabro run` and `fabro preflight` themselves push the current branch of the
+# directory they start in to its origin. Start from a clone that cannot push.
 [run.run_branch]
 enabled = true
 push = false
