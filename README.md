@@ -7,7 +7,16 @@ decide whether a slice is done.
 **Status: working for new slices.** On 25 December 2026 a seat-booking slice with five
 requirements went from `slice.md` to certified in 87 minutes, written and reviewed by
 models on one RTX 5090 and one RTX 3090. It passed `csf certify` again in a clean
-clone. Changes to an existing repository (`csf repo`) have not yet passed end to end.
+clone.
+
+**Status: changes to an existing repository.** The `csf repo` gates are tested against
+real landed changes, and that testing has found a defect for every gate it has
+checked so far: `trace` accepted a hollow test, `linked` misjudged a Kani harness,
+`tla` and `veil` looked for directories a repository does not use, and `verus`
+silently used a stale compiler from `PATH`. Those are fixed. No landed change in the
+reference repository has yet passed every gate: `comments` fails on a comment that
+was already merged, which is real and has to be fixed in that repository, not in
+the gate.
 
 ```mermaid
 flowchart LR
@@ -72,8 +81,8 @@ your current branch to `origin`, so start them from a clone that cannot push.
 ## Get all the code
 
 `crates/csf/sources.tsv` pins the exact commit of every tool: Fabro, Veil, Flux,
-Verus, Kani, TLA+, `cargo-mutants`, `cargo-fuzz` and the two model servers, Basalt
-and NInfer-all.
+Verus, Kani, TLA+, `cargo-mutants`, `cargo-fuzz`, and the model servers Basalt and
+NInfer-all.
 
 ```sh
 csf sources ../csf-sources
