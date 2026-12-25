@@ -12,8 +12,9 @@ clone.
 **Status: changes to an existing repository.** The `csf repo` gates are tested against
 real landed changes, and that testing has found a defect for every gate it has
 checked so far: `trace` accepted a hollow test, `linked` misjudged a Kani harness,
-`tla` and `veil` looked for directories a repository does not use, and `verus`
-silently used a stale compiler from `PATH`. Those are fixed. No landed change in the
+`tla` and `veil` looked for directories a repository does not use, `tla` let a
+decoy area stand in for the model, and `verus` silently used a stale compiler from
+`PATH`. Those are fixed. No landed change in the
 reference repository has yet passed every gate: `comments` fails on a comment that
 was already merged, which is real and has to be fixed in that repository, not in
 the gate.
