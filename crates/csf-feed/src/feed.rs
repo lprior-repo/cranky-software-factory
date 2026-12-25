@@ -3,7 +3,7 @@
 
 use crate::{
     config::Config,
-    core::{claimed, hold, progress, scan, Claim, Current, End, Holder, Progress, Record, Scan, Stage, State, View},
+    core::{claimed, hold, progress, scan, Claim, Current, End, Graph, Holder, Progress, Record, Scan, Stage, State, View},
     world::{replace, World},
 };
 use std::{
@@ -57,6 +57,7 @@ pub fn alive(config: &Config) -> bool {
 
 fn survey(config: &Config, world: &World, base: &str, state: &State) -> Result<Scan, String> {
     let (owned, kept) = (world.owned()?, world.kept()?);
+    let graph = Graph::new(world.blocked()?);
     let view = View {
         base,
         prefix: &config.prefix,
@@ -64,6 +65,8 @@ fn survey(config: &Config, world: &World, base: &str, state: &State) -> Result<S
         records: &state.records,
         owned: &owned,
         kept: &kept,
+        first: &config.first,
+        graph: &graph,
     };
     Ok(scan(world.ready()?, &view, world.now()))
 }
@@ -76,10 +79,14 @@ pub fn plan(config: &Config) -> Result<String, String> {
     let mut out = vec![format!("base     {base}")];
     let held = hold(world.stopped(), world.free()?, config.min_free_gb * 1_000_000_000);
     out.push(format!("hold     {}", held.as_deref().unwrap_or("none")));
-    let ready = if config.workflow.is_file() { "present" } else { "MISSING" };
-    out.push(format!("workflow {ready}: {}", config.workflow.display()));
-    out.push(format!("next     {}", found.waiting.first().map_or("nothing eligible", |b| b.id.as_str())));
-    out.extend(found.waiting.iter().map(|b| format!("  eligible {} [{}] {}", b.id, b.kind, b.title)));
+    out.push(format!("missing  {}", config.missing().as_deref().unwrap_or("nothing")));
+    if let Some(next) = found.waiting.first() {
+        out.push(format!("command  fabro {}", config.arguments(&next.bead.id, "KEY").join(" ")));
+    }
+    out.push(format!("next     {}", found.waiting.first().map_or("nothing eligible", |w| w.bead.id.as_str())));
+    out.extend(found.waiting.iter().map(|w| {
+        format!("  eligible {} [{} P{}, unblocks {}] {}", w.bead.id, w.bead.kind, w.bead.priority, w.unblocks, w.bead.title)
+    }));
     out.extend(found.skipped.iter().map(|(id, why)| format!("  skipped  {id}: {why}")));
     Ok(out.join("\n"))
 }
@@ -158,8 +165,8 @@ impl<'a> Feed<'a> {
         if let Some(why) = self.hold()? {
             return self.save(why).map(|()| Pace::Wait);
         }
-        if !self.config.workflow.is_file() {
-            return Err(format!("no workflow at {}", self.config.workflow.display()));
+        if let Some(why) = self.config.missing() {
+            return Err(why);
         }
         // Also shows that Fabro answers before anything is claimed.
         if let Some(run) = self.world.stray()? {
@@ -170,9 +177,10 @@ impl<'a> Feed<'a> {
         if self.state.scan.waiting.is_empty() {
             return self.save("nothing eligible, will look again").map(|()| Pace::Wait);
         }
-        let bead = self.state.scan.waiting.remove(0);
+        let bead = self.state.scan.waiting.remove(0).bead;
         let since = self.world.now();
-        let key = format!("{}-{since}", bead.id);
+        // The count keeps two tries within one second apart. A shared key would reattach to the old run.
+        let key = format!("{}-{since}-{}", bead.id, self.state.records.len());
         let message = format!("claiming {}", bead.id);
         let current = Current { id: bead.id, title: bead.title, base, key, since, stage: Stage::Claiming };
         self.enter(current, Stage::Claiming, message)

@@ -21,13 +21,20 @@ pub struct Config {
     pub campaign: PathBuf,
     pub state: PathBuf,
     pub workflow: PathBuf,
+    /// Verus binary that the target repository needs.
+    pub verus: PathBuf,
+    /// Finished project that the workflow shows as an example.
+    pub reference: PathBuf,
     /// Name the claims are made under. Nobody else may use it.
     pub actor: String,
     pub bd: String,
     pub git: String,
     pub fabro: String,
-    /// Arguments that start a run. `{id}` (without the prefix), `{key}` and `{workflow}` are filled in.
+    /// Arguments that start a run. `{id}` (without the prefix), `{key}`, `{workflow}`, `{tracker}`,
+    /// `{verus}` and `{reference}` are filled in.
     pub start: Vec<String>,
+    /// Items to take ahead of the ranking, in this order, with or without the prefix.
+    pub first: Vec<String>,
     pub tries: usize,
     pub poll_seconds: u64,
     /// Below the tracker's five minute lease, because each look renews it.
@@ -39,7 +46,8 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        let start = "run --detach --environment local --label csf=feed --label csf-feed={key} -I bead={id} {workflow}";
+        let start = "run --detach --environment local --label csf=feed --label csf-feed={key} \
+            -I bead={id} -I tracker={tracker} -I verus={verus} -I reference={reference} {workflow}";
         Self {
             tracker: "~/src/aws-inventory-v2".into(),
             base: "~/.local/share/csf/aws-inventory-v2".into(),
@@ -49,11 +57,14 @@ impl Default for Config {
             campaign: "~/.local/state/aiv2-campaign-1222".into(),
             state: "~/.local/state/csf-feed".into(),
             workflow: "~/src/cranky-software-factory/.fabro/workflows/aws-inventory/workflow.toml".into(),
+            verus: "~/.local/share/verus/0.2026.12.06.d8ac11a/verus-x86-linux/verus".into(),
+            reference: "~/src/cranky-software-factory/reference/holds".into(),
             actor: "csf-feed".into(),
             bd: "bd".into(),
             git: "git".into(),
             fabro: "~/.local/bin/fabro".into(),
             start: start.split(' ').map(str::to_owned).collect(),
+            first: Vec::new(),
             tries: 2,
             poll_seconds: 300,
             watch_seconds: 60,
@@ -81,6 +92,28 @@ impl Config {
         id.strip_prefix(&self.prefix).unwrap_or(id)
     }
 
+    /// The command line that starts a run, without the program.
+    pub fn arguments(&self, id: &str, key: &str) -> Vec<String> {
+        let holes = [
+            ("{id}", self.short(id).to_owned()),
+            ("{key}", key.to_owned()),
+            ("{workflow}", self.workflow.display().to_string()),
+            ("{tracker}", self.tracker.display().to_string()),
+            ("{verus}", self.verus.display().to_string()),
+            ("{reference}", self.reference.display().to_string()),
+        ];
+        let fill = |arg: &String| holes.iter().fold(arg.clone(), |arg, (hole, value)| arg.replace(hole, value));
+        ["--json".to_owned()].into_iter().chain(self.start.iter().map(fill)).collect()
+    }
+
+    /// The first thing a run needs that is not there.
+    pub fn missing(&self) -> Option<String> {
+        [&self.workflow, &self.verus, &self.reference]
+            .into_iter()
+            .find(|path| !path.exists())
+            .map(|path| format!("{} does not exist", path.display()))
+    }
+
     pub fn load(path: Option<&str>) -> Result<Self, String> {
         let home = PathBuf::from(env::var("HOME").map_err(|_| "HOME is not set")?);
         let fallback = home.join(".config/csf-feed.toml");
@@ -100,6 +133,8 @@ impl Config {
             &mut config.campaign,
             &mut config.state,
             &mut config.workflow,
+            &mut config.verus,
+            &mut config.reference,
         ]
         .into_iter()
         .chain(&mut config.disks)
@@ -116,7 +151,7 @@ impl Config {
     /// The base clone gets reset, so it must never touch the tracker checkout.
     fn check(&self) -> Result<(), String> {
         let (base, tracker) = (real(&self.base), real(&self.tracker));
-        let paths = [&self.base, &self.tracker, &self.state, &self.workflow];
+        let paths = [&self.base, &self.tracker, &self.state, &self.workflow, &self.verus, &self.reference];
         if paths.iter().any(|p| !p.is_absolute()) {
             return Err("paths must be absolute or start with ~/".to_owned());
         }
@@ -128,6 +163,9 @@ impl Config {
         }
         if self.watch_seconds == 0 || self.poll_seconds == 0 || self.tries == 0 {
             return Err("tries, poll_seconds and watch_seconds must be positive".to_owned());
+        }
+        if let Some(arg) = self.arguments("x", "x").iter().find(|arg| arg.contains('{')) {
+            return Err(format!("start has an unknown placeholder: {arg}"));
         }
         for hole in ["{id}", "{key}"] {
             if !self.start.iter().any(|arg| arg.contains(hole)) {
@@ -153,6 +191,7 @@ mod tests {
             "base = '~/src'",
             "base = 'relative'",
             "start = ['run', '{id}']",
+            "start = ['{id}', '{key}', '{typo}']",
             "actor = ''",
             "tries = 0",
             "typo = 1",

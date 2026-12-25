@@ -27,6 +27,7 @@ put() { IFS='|' read -r _ _ kind title < "items/$1"; echo "$2|$3|$kind|$title" >
 case $1 in
   ready) sep='['; for f in items/*; do grep -q '^open' "$f" || continue; printf %s "$sep"; row "${f#items/}"; sep=,; done
     [ "$sep" = , ] || printf '['; echo ']' ;;
+  blocked) if [ -e blocked ]; then cat blocked; else echo '[]'; fi ;;
   show) printf '['; row "$2"; echo ']' ;;
   heartbeat) grep -q "^in_progress|$me|" "items/$2" ;;
   update) case $3 in
@@ -103,13 +104,18 @@ impl World {
         world.put("campaign/landed.tsv", "")?;
         world.put("campaign/owners.json", "{}")?;
         world.put("workflow.toml", "")?;
+        world.put("verus", "")?;
+        world.put("reference", "")?;
         world.put("outcome", "succeeded completed\n")?;
         world.put("items/p-a", "open||task|First\n")?;
         let at = |path: &str| world.0.join(path).display().to_string();
         world.put("feed.toml", &format!(
             "tracker='{}'\nbase='{}'\nremote='{}'\nprefix='p-'\ncampaign='{}'\nstate='{}'\nworkflow='{}'
+verus='{}'
+reference='{}'
 bd='{}'\ngit='{}'\nfabro='{}'\nactor='feeder'\npoll_seconds=1\nwatch_seconds=1\nmin_free_gb=0\ndisks=['{}']\n",
             at("tracker"), at("base"), at("remote"), at("campaign"), at("state"), at("workflow.toml"),
+            at("verus"), at("reference"),
             at("bd"), at("git"), at("fabro"), at("state"),
         ))?;
         Ok(world)
@@ -173,7 +179,9 @@ fn a_success_becomes_a_local_branch_and_nothing_is_pushed() -> Outcome {
     assert_eq!(sh(&w.0, "git -C base remote get-url --push origin")?, "no-push");
     assert!(w.read("items/p-a").starts_with("in_progress|feeder|"));
     assert!(w.status()?.contains("on factory/a"));
-    assert!(w.read("log").contains("-I bead=a "));
+    let at = |path: &str| w.0.join(path).display().to_string();
+    let inputs = format!("-I bead=a -I tracker={} -I verus={} -I reference={} ", at("tracker"), at("verus"), at("reference"));
+    assert!(w.read("log").contains(&inputs));
     assert_eq!(sh(&w.0, "git -C remote for-each-ref")?, before);
     // Released by hand but not yet reviewed: the branch keeps it from being redone.
     w.put("items/p-a", "open||task|First\n")?;
@@ -262,6 +270,26 @@ fn a_refused_launch_releases_the_claim() -> Outcome {
     assert!(!w.feed("once")?.status.success());
     assert!(w.read("items/p-a").starts_with("open||"));
     assert!(w.status()?.contains("could not start"));
+    Ok(())
+}
+
+#[test]
+fn a_released_item_that_unblocks_the_most_goes_first() -> Outcome {
+    let w = World::new("ranking")?;
+    w.put("items/p-z", "in_progress|Lewis|task|Long chain\n")?;
+    w.put("blocked", r#"[{"id":"p-y","status":"open","blocked_by":["p-z"]}]"#)?;
+    let next = |w: &World| -> Result<String, Box<dyn Error>> { Ok(String::from_utf8(w.feed("plan")?.stdout)?) };
+    assert!(next(&w)?.contains("next     p-a"));
+    // Its former owner hands it back: open, with an empty assignee.
+    w.put("items/p-z", "open||task|Long chain\n")?;
+    assert!(next(&w)?.contains("next     p-z"));
+    let config = w.read("feed.toml");
+    w.put("feed.toml", &format!("first=['a']\n{config}"))?;
+    assert!(next(&w)?.contains("next     p-a"));
+    w.put("feed.toml", &config)?;
+    assert!(w.feed("once")?.status.success());
+    assert!(w.read("items/p-z").starts_with("in_progress|feeder|"));
+    assert!(w.read("items/p-a").starts_with("open||"));
     Ok(())
 }
 

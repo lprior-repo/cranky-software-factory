@@ -1,6 +1,6 @@
 //! The only module that talks to `bd`, `git`, `fabro` and the disk.
 
-use crate::{config::Config, core::Bead};
+use crate::{config::Config, core::{Bead, Blocked}};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -136,6 +136,11 @@ impl World<'_> {
     pub fn ready(&self) -> Result<Vec<Bead>, String> {
         let out = self.bd(&["--readonly", "ready", "--json", "--limit", "0", "--brief"])?.good("bd ready")?;
         serde_json::from_str(&out).map_err(|e| format!("bd ready printed bad JSON: {e}"))
+    }
+
+    pub fn blocked(&self) -> Result<Vec<Blocked>, String> {
+        let out = self.bd(&["--readonly", "blocked", "--json"])?.good("bd blocked")?;
+        serde_json::from_str(&out).map_err(|e| format!("bd blocked printed bad JSON: {e}"))
     }
 
     pub fn show(&self, id: &str) -> Result<Bead, String> {
@@ -308,11 +313,7 @@ impl World<'_> {
 
     pub fn launch(&self, id: &str, base: &str, key: &str) -> Result<String, String> {
         self.rebase(base)?;
-        let workflow = self.0.workflow.to_string_lossy();
-        let mut args = vec!["--json".to_owned()];
-        args.extend(self.0.start.iter().map(|arg| {
-            arg.replace("{id}", self.0.short(id)).replace("{key}", key).replace("{workflow}", &workflow)
-        }));
+        let args = self.0.arguments(id, key);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = self.fabro(&args)?.good("fabro run")?;
         text(&json(&out, "fabro run")?, "/run_id").ok_or_else(|| "fabro run printed no run id".to_owned())

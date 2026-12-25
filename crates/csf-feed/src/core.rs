@@ -1,7 +1,10 @@
 //! Every decision the feeder makes, as plain functions over plain data. No I/O here.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 const KINDS: [&str; 3] = ["task", "bug", "feature"];
 const RESERVED: [&str; 2] = ["Independent review", "Release decision"];
@@ -17,6 +20,63 @@ pub struct Bead {
     pub status: String,
     #[serde(default)]
     pub assignee: Option<String>,
+    /// 0 is the most urgent.
+    #[serde(default = "least")]
+    pub priority: u8,
+}
+
+fn least() -> u8 {
+    4
+}
+
+/// One row of `bd blocked --json`. It names only blockers that are not closed.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Blocked {
+    pub id: String,
+    pub status: String,
+    pub blocked_by: Vec<String>,
+}
+
+/// Counts the open items that wait on an item, directly or through others.
+pub struct Graph {
+    waiters: BTreeMap<String, Vec<String>>,
+    open: BTreeSet<String>,
+}
+
+impl Graph {
+    pub fn new(blocked: Vec<Blocked>) -> Self {
+        let mut graph = Self { waiters: BTreeMap::new(), open: BTreeSet::new() };
+        for row in blocked {
+            for blocker in row.blocked_by {
+                graph.waiters.entry(blocker).or_default().push(row.id.clone());
+            }
+            if matches!(row.status.as_str(), "open" | "in_progress") {
+                graph.open.insert(row.id);
+            }
+        }
+        graph
+    }
+
+    /// Each item counts once, and a dependency cycle ends the walk.
+    pub fn unblocks(&self, id: &str) -> usize {
+        let (mut seen, mut next) = (BTreeSet::from([id]), vec![id]);
+        while let Some(at) = next.pop() {
+            for waiter in self.waiters.get(at).into_iter().flatten() {
+                if seen.insert(waiter) {
+                    next.push(waiter);
+                }
+            }
+        }
+        seen.into_iter().filter(|found| *found != id && self.open.contains(*found)).count()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    #[serde(flatten)]
+    pub bead: Bead,
+    #[serde(default)]
+    pub unblocks: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,7 +145,8 @@ pub struct Current {
 pub struct Scan {
     pub at: u64,
     pub base: String,
-    pub waiting: Vec<Bead>,
+    /// Best first.
+    pub waiting: Vec<Waiting>,
     /// Item id and the reason it was passed over. Epics are left out.
     pub skipped: Vec<(String, String)>,
 }
@@ -118,6 +179,9 @@ pub struct View<'a> {
     pub owned: &'a BTreeSet<String>,
     /// Items, without the prefix, that have a result branch in the base clone.
     pub kept: &'a BTreeSet<String>,
+    /// Ids, with or without the prefix, that go ahead of the ranking.
+    pub first: &'a [String],
+    pub graph: &'a Graph,
 }
 
 fn plain(id: &str) -> bool {
@@ -160,16 +224,24 @@ fn objection(bead: &Bead, view: &View) -> Option<String> {
     }
 }
 
-/// Keeps the tracker's order. The first waiting item is the next one.
+/// Chosen items first, then by how much work each one unblocks, then by priority and id.
 pub fn scan(ready: Vec<Bead>, view: &View, at: u64) -> Scan {
     let mut found = Scan { at, base: view.base.to_owned(), ..Scan::default() };
     for bead in ready {
         match objection(&bead, view) {
-            None => found.waiting.push(bead),
+            None => {
+                let unblocks = view.graph.unblocks(&bead.id);
+                found.waiting.push(Waiting { bead, unblocks });
+            }
             Some(_) if bead.kind == "epic" => {}
             Some(why) => found.skipped.push((bead.id, why)),
         }
     }
+    found.waiting.sort_by_cached_key(|w| {
+        let short = w.bead.id.strip_prefix(view.prefix).unwrap_or(&w.bead.id);
+        let place = view.first.iter().position(|f| f == short || *f == w.bead.id);
+        (place.unwrap_or(usize::MAX), Reverse(w.unblocks), w.bead.priority, w.bead.id.clone())
+    });
     found
 }
 
@@ -248,7 +320,7 @@ pub fn report(state: &State, alive: bool, now: u64) -> String {
         }
     });
     out.push(format!("waiting  {} at scan {} ago", state.scan.waiting.len(), ago(now, state.scan.at)));
-    out.extend(state.scan.waiting.iter().map(|b| format!("  {} {}", b.id, b.title)));
+    out.extend(state.scan.waiting.iter().map(|w| format!("  {} unblocks {}: {}", w.bead.id, w.unblocks, w.bead.title)));
     out.push(format!("skipped  {}", state.scan.skipped.len()));
     out.extend(state.scan.skipped.iter().map(|(id, why)| format!("  {id}: {why}")));
     out.push("results  newest first".to_owned());
@@ -268,7 +340,7 @@ mod tests {
     use super::*;
 
     fn bead(id: &str, kind: &str, title: &str) -> Bead {
-        Bead { id: id.into(), title: title.into(), kind: kind.into(), status: "open".into(), assignee: None }
+        Bead { id: id.into(), title: title.into(), kind: kind.into(), status: "open".into(), assignee: None, priority: 2 }
     }
 
     fn set(names: &[&str]) -> BTreeSet<String> {
@@ -282,12 +354,15 @@ mod tests {
 
     fn waiting(ready: Vec<Bead>, records: &[Record], owned: &[&str], kept: &[&str]) -> Vec<String> {
         let (owned, kept) = (set(owned), set(kept));
-        let view = View { base: "b1", prefix: "p-", tries: 2, records, owned: &owned, kept: &kept };
-        scan(ready, &view, 0).waiting.into_iter().map(|b| b.id).collect()
+        let graph = Graph::new(Vec::new());
+        let view = View {
+            base: "b1", prefix: "p-", tries: 2, records, owned: &owned, kept: &kept, first: &[], graph: &graph,
+        };
+        scan(ready, &view, 0).waiting.into_iter().map(|w| w.bead.id).collect()
     }
 
     #[test]
-    fn takes_only_unheld_work_items_in_order() {
+    fn takes_only_unheld_work_items() {
         let held = Bead { assignee: Some("someone".into()), ..bead("p-held", "task", "t") };
         let ready = vec![
             bead("p-epic", "epic", "t"),
@@ -300,7 +375,38 @@ mod tests {
             bead("p-m", "task", "t"),
             bead("p-d", "decision", "t"),
         ];
-        assert_eq!(waiting(ready, &[], &[], &[]), ["p-z", "p-a", "p-m"]);
+        assert_eq!(waiting(ready, &[], &[], &[]), ["p-a", "p-m", "p-z"]);
+    }
+
+    fn blocked(id: &str, status: &str, by: &[&str]) -> Blocked {
+        Blocked { id: id.into(), status: status.into(), blocked_by: by.iter().map(|b| (*b).to_owned()).collect() }
+    }
+
+    #[test]
+    fn ranks_by_unblocked_work_then_priority_then_id() {
+        // a holds b and c, both hold d, d holds the deferred e, and e holds f. x and y form a cycle.
+        let graph = Graph::new(vec![
+            blocked("p-b", "open", &["p-a"]),
+            blocked("p-c", "open", &["p-a"]),
+            blocked("p-d", "open", &["p-b", "p-c"]),
+            blocked("p-e", "deferred", &["p-d"]),
+            blocked("p-f", "open", &["p-e"]),
+            blocked("p-x", "open", &["p-y", "p-m"]),
+            blocked("p-y", "open", &["p-x"]),
+        ]);
+        assert_eq!(["p-a", "p-m", "p-x", "p-none"].map(|id| graph.unblocks(id)), [4, 2, 1, 0]);
+        let urgent = Bead { priority: 0, ..bead("p-u", "task", "t") };
+        let ready = || ["p-t", "p-s", "p-m", "p-a"].map(|id| bead(id, "task", "t")).into_iter().chain([urgent.clone()]);
+        let none = BTreeSet::new();
+        let order = |first: &[&str]| -> Vec<String> {
+            let first: Vec<String> = first.iter().map(|f| (*f).to_owned()).collect();
+            let view = View {
+                base: "b", prefix: "p-", tries: 2, records: &[], owned: &none, kept: &none, first: &first, graph: &graph,
+            };
+            scan(ready().collect(), &view, 0).waiting.into_iter().map(|w| w.bead.id).collect()
+        };
+        assert_eq!(order(&[]), ["p-a", "p-m", "p-u", "p-s", "p-t"]);
+        assert_eq!(order(&["t", "absent", "p-m"]), ["p-t", "p-m", "p-a", "p-u", "p-s"]);
     }
 
     #[test]
