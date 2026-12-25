@@ -98,7 +98,7 @@ const RULES: [Defect; 11] = [
         file: CORE,
         from: "use vstd::prelude::*;",
         to: "use std::time::Instant;\nuse vstd::prelude::*;",
-        verdict: "`std::time` in the pure core",
+        verdict: "lib.rs:17: `std` in the pure core",
         log: None,
     },
     Defect {
@@ -428,11 +428,14 @@ impl Bench {
         for dir in ["tmp", "state", "tools"] {
             make(&bench.home.join(dir))?;
         }
+        // Another build may replace the shared binary while a proof waits in the queue.
+        let built = Path::new(env!("CARGO_BIN_EXE_csf"));
+        fs::copy(built, bench.home.join("csf")).map_err(explain(built))?;
         Ok(bench)
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_csf"));
+        let mut command = Command::new(self.home.join("csf"));
         command
             .args(args)
             .current_dir(&self.project)
