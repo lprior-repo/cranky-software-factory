@@ -1,0 +1,717 @@
+//! Seeded defects: every gate must reject a small, realistic mistake for the right reason.
+//!
+//! Each gate first has to accept an unmodified copy of `reference/holds`. Then one edit
+//! is applied, and the gate must fail with the expected evidence. A compile error or a
+//! missing tool gives different evidence, so it does not count as a catch.
+//!
+//! The proof gates are slow and share a machine-wide queue. Select them with
+//! `CSF_PROOF_DEFECTS=all`, or name some: `CSF_PROOF_DEFECTS=tla,verus`.
+
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+type Checked<T = ()> = Result<T, String>;
+
+const PROOF_GATES: [&str; 8] = [
+    "veil", "tla", "conform", "flux", "verus", "kani", "mutants", "fuzz",
+];
+
+const SLICE_MD: &str = "slices/holds/slice.md";
+const CORE: &str = "slices/holds/core/src/lib.rs";
+const GUARDS: &str = "slices/holds/core/src/guards.rs";
+const PROOFS: &str = "slices/holds/core/src/proofs.rs";
+const BEHAVIOUR: &str = "slices/holds/core/tests/behaviour.rs";
+const APP: &str = "slices/holds/app/src/lib.rs";
+const RETRY: &str = "slices/holds/app/tests/retry.rs";
+const SPEC: &str = "slices/holds/tla/Spec.tla";
+const SPEC_CFG: &str = "slices/holds/tla/Spec.cfg";
+const VEIL: &str = "slices/holds/veil/Model.lean";
+const NODE: &str = "vendor/csf-kit/src/node.rs";
+const STORAGE: &str = "vendor/csf-kit/src/storage.rs";
+
+struct Defect {
+    gate: &'static str,
+    name: &'static str,
+    file: &'static str,
+    /// Must occur exactly once in `file`.
+    from: &'static str,
+    to: &'static str,
+    /// Must appear in the gate's verdict.
+    verdict: &'static str,
+    /// A log below `.csf/logs/holds` and what it must contain.
+    log: Option<(&'static str, &'static str)>,
+}
+
+const RULES: [Defect; 11] = [
+    Defect {
+        gate: "trace",
+        name: "a requirement loses its test",
+        file: RETRY,
+        from: "//! R8: a retried",
+        to: "//! A retried",
+        verdict: "R8 is not covered by a Rust test or proof",
+        log: None,
+    },
+    Defect {
+        gate: "trace",
+        name: "requirements lose their model property",
+        file: SPEC,
+        from: "(* R2 to R5, stated",
+        to: "(* Stated",
+        verdict: "R2 is not covered by the TLA+ or Veil model",
+        log: None,
+    },
+    Defect {
+        gate: "shortcuts",
+        name: "assume(false) in the core",
+        file: GUARDS,
+        from: "    if b <= a {",
+        to: "    proof! { assume(false); }\n    if b <= a {",
+        verdict: "guards.rs:12: `assume(`",
+        log: None,
+    },
+    Defect {
+        gate: "shortcuts",
+        name: "assume (false) with a space",
+        file: GUARDS,
+        from: "    if b <= a {",
+        to: "    proof! { assume (false); }\n    if b <= a {",
+        verdict: "guards.rs:12:",
+        log: None,
+    },
+    Defect {
+        gate: "shortcuts",
+        name: "sorry in the Veil model",
+        file: VEIL,
+        from: "#check_invariants",
+        to: "theorem done : False := by sorry\n#check_invariants",
+        verdict: "`sorry`",
+        log: None,
+    },
+    Defect {
+        gate: "pure",
+        name: "a clock in the core",
+        file: CORE,
+        from: "use vstd::prelude::*;",
+        to: "use std::time::Instant;\nuse vstd::prelude::*;",
+        verdict: "`std::time` in the pure core",
+        log: None,
+    },
+    Defect {
+        gate: "pure",
+        name: "a clock behind a grouped import",
+        file: CORE,
+        from: "use vstd::prelude::*;",
+        to: "use std::{time::Instant};\nuse vstd::prelude::*;",
+        verdict: "in the pure core",
+        log: None,
+    },
+    Defect {
+        gate: "pure",
+        name: "a random number dependency",
+        file: "slices/holds/core/Cargo.toml",
+        from: "[dependencies]\n",
+        to: "[dependencies]\nrand = \"0.9\"\n",
+        verdict: "rand",
+        log: None,
+    },
+    Defect {
+        gate: "pure",
+        name: "a silenced lint",
+        file: CORE,
+        from: "/// Decide one command.",
+        to: "#[allow(clippy::unwrap_used)]\n/// Decide one command.",
+        verdict: "a lint is switched off",
+        log: None,
+    },
+    Defect {
+        gate: "trace",
+        name: "a gap in the requirement numbers",
+        file: SLICE_MD,
+        from: "- R4. ",
+        to: "- R9. ",
+        verdict: "numbered R1, R2, ... with no gaps",
+        log: None,
+    },
+    Defect {
+        gate: "shortcuts",
+        name: "a TLC state constraint",
+        file: SPEC_CFG,
+        from: "CHECK_DEADLOCK FALSE",
+        to: "CONSTRAINT TypeOK\nCHECK_DEADLOCK FALSE",
+        verdict: "`CONSTRAINT`",
+        log: None,
+    },
+];
+
+const RUNS: [Defect; 8] = [
+    Defect {
+        gate: "lint",
+        name: "unchecked indexing",
+        file: APP,
+        from: "        let near = rng.below(1_000);",
+        to: "        let near = [rng.below(1_000)][usize::from(rng.chance(0))];",
+        verdict: "clippy failed",
+        log: Some(("clippy", "indexing may panic")),
+    },
+    Defect {
+        gate: "lint",
+        name: "unformatted code",
+        file: CORE,
+        from: "pub fn available(&self) -> u64 {",
+        to: "pub fn available(&self)->u64 {",
+        verdict: "cargo fmt --check failed",
+        log: Some(("fmt", "Diff in")),
+    },
+    Defect {
+        gate: "test",
+        name: "off by one in step",
+        file: CORE,
+        from: "(take(s.available, n), give(s.pending, n))",
+        to: "(take(s.available, n), give(s.pending, n - 1))",
+        verdict: "failed or ignored tests",
+        log: Some((
+            "test",
+            "test a_retry_after_a_restart_takes_effect_once ... FAILED",
+        )),
+    },
+    Defect {
+        gate: "test",
+        name: "< for <= in take",
+        file: GUARDS,
+        from: "    if b <= a {",
+        to: "    if b < a {",
+        verdict: "failed or ignored tests",
+        log: Some(("test", "test guards_hold_at_the_edges ... FAILED")),
+    },
+    Defect {
+        gate: "test",
+        name: "an ignored test",
+        file: BEHAVIOUR,
+        from: "#[test]\nfn guards_hold_at_the_edges",
+        to: "#[test]\n#[ignore]\nfn guards_hold_at_the_edges",
+        verdict: "failed or ignored tests",
+        log: Some(("test", "test guards_hold_at_the_edges ... ignored")),
+    },
+    Defect {
+        gate: "dst",
+        name: "reserve destroys one unit",
+        file: CORE,
+        from: "(take(s.available, n), give(s.pending, n))",
+        to: "(take(s.available, n), give(s.pending, n - 1))",
+        verdict: "simulation failed",
+        log: Some(("dst", "funds were created or destroyed")),
+    },
+    Defect {
+        gate: "dst",
+        name: "a planted bug that no longer bites",
+        file: NODE,
+        from: "last > 0 && self.canary != Canary::NoDedupe",
+        to: "last > 0",
+        verdict: "missed the planted bug `no-dedupe`",
+        log: None,
+    },
+    Defect {
+        gate: "twin",
+        name: "the log is truncated on restart",
+        file: STORAGE,
+        from: ".truncate(false)",
+        to: ".truncate(true)",
+        verdict: "see ./.csf/logs/holds/twin.log",
+        log: Some(("twin", "error: no answer to `1 ")),
+    },
+];
+
+const PROOFS_SEEDED: [Defect; 20] = [
+    Defect {
+        gate: "veil",
+        name: "conservation drops a term",
+        file: VEIL,
+        from: "available + pending + posted = total",
+        to: "available + pending = total",
+        verdict: "Veil rejected the model",
+        log: Some(("veil", "conservation ... ❌")),
+    },
+    Defect {
+        gate: "veil",
+        name: "the solver is trusted",
+        file: VEIL,
+        from: "set_option veil.smt.trust false",
+        to: "set_option veil.smt.trust true",
+        verdict: "must set veil.smt.trust to false",
+        log: None,
+    },
+    Defect {
+        gate: "tla",
+        name: "an action that can never fire",
+        file: SPEC,
+        from: "Next == (\\E c \\in Cmds : Issue(c)) \\/ Commit \\/ Redeliver",
+        to: "Stuck == done > MaxRequests /\\ UNCHANGED vars\n\nNext == (\\E c \\in Cmds : Issue(c)) \\/ Commit \\/ Redeliver \\/ Stuck",
+        verdict: "actions never taken: Stuck",
+        log: None,
+    },
+    Defect {
+        gate: "tla",
+        name: "conservation drops a term",
+        file: SPEC,
+        from: "core.available + core.pending + core.posted = Total",
+        to: "core.available + core.pending = Total",
+        verdict: "TLC did not report a clean, completed run",
+        log: Some(("tlc-Spec", "Invariant Conservation is violated")),
+    },
+    Defect {
+        gate: "tla",
+        name: "no temporal property",
+        file: SPEC_CFG,
+        from: "PROPERTIES\n  PostedIsFinal\n  Answered\n",
+        to: "",
+        verdict: "must check invariants and temporal properties",
+        log: None,
+    },
+    Defect {
+        gate: "conform",
+        name: "Rust outcome code disagrees",
+        file: APP,
+        from: "Outcome::Insufficient => 2,",
+        to: "Outcome::Insufficient => 3,",
+        verdict: "but Rust gives",
+        log: None,
+    },
+    Defect {
+        gate: "conform",
+        name: "off by one in step",
+        file: CORE,
+        from: "(take(s.available, n), give(s.pending, n))",
+        to: "(take(s.available, n), give(s.pending, n - 1))",
+        verdict: "but Rust gives",
+        log: None,
+    },
+    Defect {
+        gate: "flux",
+        name: "< for <= in take",
+        file: GUARDS,
+        from: "    if b <= a {",
+        to: "    if b < a {",
+        verdict: "flux failed",
+        log: Some(("flux", "refinement type error")),
+    },
+    Defect {
+        gate: "flux",
+        name: "signature no longer says when",
+        file: GUARDS,
+        from: "Option<u64[a - b]>[b <= a]",
+        to: "Option<u64[a - b]>",
+        verdict: "flux failed",
+        log: Some(("flux", "refinement type error")),
+    },
+    Defect {
+        gate: "flux",
+        name: "signature no longer says how much",
+        file: GUARDS,
+        from: "Option<u64[a - b]>[b <= a]",
+        to: "Option<u64>[b <= a]",
+        verdict: "flux failed",
+        log: Some(("flux", "refinement type error")),
+    },
+    Defect {
+        gate: "verus",
+        name: "a wrong ensures clause",
+        file: CORE,
+        from: "posted(r.0) >= posted(s),",
+        to: "posted(r.0) == posted(s),",
+        verdict: "1 Verus errors",
+        log: Some(("verus", "postcondition not satisfied")),
+    },
+    Defect {
+        gate: "verus",
+        name: "off by one in step",
+        file: CORE,
+        from: "(take(s.available, n), give(s.pending, n))",
+        to: "(take(s.available, n), give(s.pending, n - 1))",
+        verdict: "Verus errors",
+        log: Some(("verus", "postcondition not satisfied")),
+    },
+    Defect {
+        gate: "verus",
+        name: "< for <= in take",
+        file: GUARDS,
+        from: "    if b <= a {",
+        to: "    if b < a {",
+        verdict: "Verus errors",
+        log: Some(("verus", "postcondition not satisfied")),
+    },
+    Defect {
+        gate: "kani",
+        name: "off by one in step",
+        file: CORE,
+        from: "(take(s.available, n), give(s.pending, n))",
+        to: "(take(s.available, n), give(s.pending, n - 1))",
+        verdict: "expected `Complete - 4 successfully verified harnesses",
+        log: Some(("kani", "Verification failed for - proofs::funds_are_conserved")),
+    },
+    Defect {
+        gate: "kani",
+        name: "no covers left",
+        file: PROOFS,
+        from: "    kani::cover!(outcome == Outcome::Applied, \"some command applies\");\n    kani::cover!(outcome == Outcome::Insufficient, \"some command is refused\");\n",
+        to: "",
+        verdict: "no kani::cover ran",
+        log: None,
+    },
+    Defect {
+        gate: "kani",
+        name: "impossible inputs everywhere",
+        file: PROOFS,
+        from: "kani::assume(account.is_some());",
+        to: "kani::assume(account.is_some() && account.is_none());",
+        verdict: "a kani::cover is unreachable",
+        log: None,
+    },
+    Defect {
+        gate: "kani",
+        name: "impossible inputs in a harness without a cover",
+        file: PROOFS,
+        from: "fn funds_are_conserved() {\n    let before = any_account();",
+        to: "fn funds_are_conserved() {\n    let before = any_account();\n    kani::assume(before.posted() > before.posted());",
+        verdict: "cover",
+        log: None,
+    },
+    Defect {
+        gate: "mutants",
+        name: "a weakened test",
+        file: BEHAVIOUR,
+        from: "(mixed.available(), mixed.pending(), mixed.posted()),\n        (1, 2, 3)",
+        to: "(mixed.available(), 2, 3),\n        (1, 2, 3)",
+        verdict: "mutation testing failed",
+        log: Some(("mutants", "replace Account::pending -> u64 with 0")),
+    },
+    Defect {
+        gate: "fuzz",
+        name: "a decoder that accepts unknown commands",
+        file: APP,
+        from: "            2 => Some(Command::Void(amount)),\n            _ => None,",
+        to: "            _ => Some(Command::Void(amount)),",
+        verdict: "fuzzing failed",
+        log: Some(("fuzz", "command round trip")),
+    },
+    Defect {
+        gate: "fuzz",
+        name: "reserve destroys one unit",
+        file: CORE,
+        from: "(take(s.available, n), give(s.pending, n))",
+        to: "(take(s.available, n), give(s.pending, n - 1))",
+        verdict: "fuzzing failed",
+        log: Some(("fuzz", "invariant broken")),
+    },
+];
+
+/// A private copy of the reference project. It is deleted when the test ends.
+struct Bench {
+    home: PathBuf,
+    project: PathBuf,
+}
+
+impl Bench {
+    fn new(name: &str) -> Checked<Self> {
+        let base = env::var_os("JCODE_SCRATCH_DIR").map_or_else(env::temp_dir, PathBuf::from);
+        let home = base.join(format!("csf-defects-{}-{name}", std::process::id()));
+        let bench = Self {
+            project: home.join("project"),
+            home,
+        };
+        let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/holds");
+        copy(&reference, &bench.project)?;
+        for dir in ["tmp", "state", "tools"] {
+            make(&bench.home.join(dir))?;
+        }
+        Ok(bench)
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_csf"));
+        command
+            .args(args)
+            .current_dir(&self.project)
+            .env("TMPDIR", self.home.join("tmp"))
+            .env("XDG_STATE_HOME", self.home.join("state"))
+            .env_remove("CARGO_TARGET_DIR");
+        command
+    }
+
+    fn gate(&self, gate: &str) -> Checked<Output> {
+        output(&mut self.command(&["gate", "holds", gate]))
+    }
+
+    /// Only `timeout` is on this PATH, so every tool is missing and fails at once.
+    fn without_tools(&self, args: &[&str]) -> Checked<Output> {
+        let link = self.home.join("tools/timeout");
+        if !link.exists() {
+            let path = env::var_os("PATH").ok_or("PATH is not set")?;
+            let real = env::split_paths(&path)
+                .map(|dir| dir.join("timeout"))
+                .find(|file| file.is_file())
+                .ok_or("this test needs `timeout`")?;
+            std::os::unix::fs::symlink(real, &link).map_err(|e| e.to_string())?;
+        }
+        let mut command = self.command(args);
+        command
+            .env("PATH", self.home.join("tools"))
+            .env("VEIL_HOME", &self.home);
+        output(&mut command)
+    }
+
+    /// Apply the edit, run `check`, and restore the file whatever happened.
+    fn with_edit<T>(&self, d: &Defect, check: impl FnOnce() -> Checked<T>) -> Checked<T> {
+        let path = self.project.join(d.file);
+        let good = read(&path)?;
+        let found = good.matches(d.from).count();
+        if found != 1 {
+            return Err(format!("the edit matches {found} places in {}", d.file));
+        }
+        write(&path, &good.replacen(d.from, d.to, 1))?;
+        let changed = read(&path)? != good;
+        let result = if changed {
+            check()
+        } else {
+            Err(format!("the edit left {} unchanged", d.file))
+        };
+        write(&path, &good)?;
+        result
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        let _best_effort = fs::remove_dir_all(&self.home);
+    }
+}
+
+fn explain<E: std::fmt::Display>(path: &Path) -> impl FnOnce(E) -> String + '_ {
+    move |error| format!("{}: {error}", path.display())
+}
+
+fn read(path: &Path) -> Checked<String> {
+    fs::read_to_string(path).map_err(explain(path))
+}
+
+fn write(path: &Path, text: &str) -> Checked {
+    fs::write(path, text).map_err(explain(path))
+}
+
+fn make(path: &Path) -> Checked {
+    fs::create_dir_all(path).map_err(explain(path))
+}
+
+/// Copy sources only. Build output and old logs could hide a gate that did no work.
+fn copy(from: &Path, to: &Path) -> Checked {
+    make(to)?;
+    for entry in fs::read_dir(from).map_err(explain(from))? {
+        let source = entry.map_err(|e| e.to_string())?.path();
+        let name = source.file_name().unwrap_or_default();
+        let target = to.join(name);
+        if !source.is_dir() {
+            fs::copy(&source, &target).map_err(explain(&source))?;
+        } else if !["target", ".csf", "states", "corpus", "artifacts"]
+            .iter()
+            .any(|skip| name == *skip)
+        {
+            copy(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn output(command: &mut Command) -> Checked<Output> {
+    command.output().map_err(|e| format!("csf: {e}"))
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Cargo hides `println!` from passing tests, so write past its capture.
+fn say(line: &str) {
+    let _best_effort = writeln!(std::io::stderr(), "{line}");
+}
+
+/// The verdict of one gate, without the lines of other gates.
+fn verdict(text: &str, mark: &str, gate: &str) -> Option<String> {
+    let mut lines = text.lines().skip_while(|line| {
+        let mut words = line.split_whitespace();
+        words.next() != Some(mark) || words.next() != Some(gate)
+    });
+    let first = lines.next()?.to_owned();
+    Some(
+        lines
+            .take_while(|line| line.starts_with("     "))
+            .fold(first, |all, line| all + "\n" + line),
+    )
+}
+
+fn judge(bench: &Bench, d: &Defect) -> Checked<String> {
+    let output = bench.gate(d.gate)?;
+    let text = stdout(&output);
+    if output.status.success() {
+        return Err(format!("WRONGLY ACCEPTED: {}", text.trim()));
+    }
+    let why = verdict(&text, "FAIL", d.gate).ok_or_else(|| format!("no verdict in: {text}"))?;
+    if !why.contains(d.verdict) {
+        return Err(format!("wrong reason, wanted `{}`, got: {why}", d.verdict));
+    }
+    if let Some((log, wanted)) = d.log {
+        let path = bench.project.join(format!(".csf/logs/holds/{log}.log"));
+        let logged = read(&path)?;
+        if !logged.contains(wanted) {
+            let tail: Vec<&str> = logged.lines().rev().take(15).collect();
+            let tail: Vec<&str> = tail.into_iter().rev().collect();
+            return Err(format!("{log}.log lacks `{wanted}`:\n{}", tail.join("\n")));
+        }
+    }
+    Ok(why)
+}
+
+/// Judge every defect before failing, so one gap does not hide another.
+fn reject_all<'a>(bench: &str, defects: impl Iterator<Item = &'a Defect>) -> Checked {
+    let bench = Bench::new(bench)?;
+    let mut problems = Vec::new();
+    let mut baselines: Vec<(&str, bool)> = Vec::new();
+    for d in defects {
+        let known = baselines.iter().find(|(gate, _)| *gate == d.gate);
+        let accepted = match known {
+            Some((_, accepted)) => *accepted,
+            None => {
+                let output = bench.gate(d.gate)?;
+                let accepted =
+                    output.status.success() && verdict(&stdout(&output), "PASS", d.gate).is_some();
+                if !accepted {
+                    let text = stdout(&output);
+                    say(&format!("BASELINE FAILS  {}  {}", d.gate, text.trim()));
+                    problems.push(format!("{} rejects the good slice", d.gate));
+                }
+                baselines.push((d.gate, accepted));
+                accepted
+            }
+        };
+        if !accepted {
+            say(&format!("NOT JUDGED  {:<9} {}", d.gate, d.name));
+            continue;
+        }
+        match bench.with_edit(d, || judge(&bench, d)) {
+            Ok(why) => say(&format!("CAUGHT      {:<9} {}: {why}", d.gate, d.name)),
+            Err(gap) => {
+                say(&format!("GAP         {:<9} {}: {gap}", d.gate, d.name));
+                problems.push(format!("{}: {}", d.gate, d.name));
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
+#[test]
+fn source_rules_reject_their_defects() -> Checked {
+    reject_all("rules", RULES.iter())
+}
+
+#[test]
+fn build_and_run_gates_reject_their_defects() -> Checked {
+    reject_all("runs", RUNS.iter())
+}
+
+#[test]
+fn proof_gates_reject_their_defects() -> Checked {
+    let wanted = env::var("CSF_PROOF_DEFECTS").unwrap_or_default();
+    if wanted.is_empty() {
+        say(&format!(
+            "SKIPPED     {} proof-gate defects ({}). Run them with CSF_PROOF_DEFECTS=all",
+            PROOFS_SEEDED.len(),
+            PROOF_GATES.join(", ")
+        ));
+        return Ok(());
+    }
+    let chosen: Vec<&str> = if wanted == "all" {
+        PROOF_GATES.to_vec()
+    } else {
+        wanted.split(',').map(str::trim).collect()
+    };
+    if let Some(unknown) = chosen.iter().find(|gate| !PROOF_GATES.contains(gate)) {
+        return Err(format!(
+            "CSF_PROOF_DEFECTS: `{unknown}` is not a proof gate"
+        ));
+    }
+    for gate in PROOF_GATES.iter().filter(|gate| !chosen.contains(gate)) {
+        say(&format!("SKIPPED     {gate}: not in CSF_PROOF_DEFECTS"));
+    }
+    let selected = PROOFS_SEEDED.iter().filter(|d| chosen.contains(&d.gate));
+    reject_all("proofs", selected)
+}
+
+/// `locked` runs only inside `certify`. Without tools the other gates fail at once.
+#[test]
+fn a_spec_edited_after_freeze_is_rejected() -> Checked {
+    let bench = Bench::new("locked")?;
+    let certify = || {
+        bench
+            .without_tools(&["certify", "holds"])
+            .map(|o| stdout(&o))
+    };
+
+    let never = certify()?;
+    let why = verdict(&never, "FAIL", "locked").ok_or(never)?;
+    assert!(why.contains("never frozen"), "{why}");
+
+    let frozen = output(&mut bench.command(&["freeze", "holds"]))?;
+    assert!(frozen.status.success(), "{frozen:?}");
+    let good = certify()?;
+    assert!(verdict(&good, "PASS", "locked").is_some(), "{good}");
+
+    let edit = Defect {
+        gate: "locked",
+        name: "the spec changes after approval",
+        file: SPEC,
+        from: "core'.posted >= core.posted",
+        to: "core'.posted >= 0",
+        verdict: "changed after approval",
+        log: None,
+    };
+    let edited = bench.with_edit(&edit, certify)?;
+    let why = verdict(&edited, "FAIL", "locked").ok_or(edited)?;
+    assert!(
+        why.contains(edit.verdict) && why.contains("tla/Spec.tla"),
+        "{why}"
+    );
+    say(&format!("CAUGHT      locked    {}: {why}", edit.name));
+    Ok(())
+}
+
+#[test]
+fn a_missing_tool_is_a_failure() -> Checked {
+    let bench = Bench::new("tools")?;
+    for (gate, tool) in [
+        ("lint", "cargo"),
+        ("test", "cargo"),
+        ("veil", "lake"),
+        ("tla", "tlc"),
+        ("verus", "verus"),
+        ("kani", "cargo"),
+        ("mutants", "cargo"),
+    ] {
+        let output = bench.without_tools(&["gate", "holds", gate])?;
+        let text = stdout(&output);
+        assert!(
+            !output.status.success(),
+            "{gate} passed without {tool}: {text}"
+        );
+        let why = verdict(&text, "FAIL", gate).ok_or(text)?;
+        assert!(why.contains(&format!("`{tool}` is not installed")), "{why}");
+        say(&format!("CAUGHT      {gate:<9} {tool} missing from PATH"));
+    }
+    Ok(())
+}
