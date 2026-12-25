@@ -494,16 +494,18 @@ impl Bench {
         output(&mut self.command(&["gate", "holds", gate]))
     }
 
-    /// Only `timeout` is on this PATH, so every tool is missing and fails at once.
+    /// Only what starts a tool is on this PATH, so every tool is missing and fails at once.
     fn without_tools(&self, args: &[&str]) -> Checked<Output> {
-        let link = self.home.join("tools/timeout");
-        if !link.exists() {
-            let path = env::var_os("PATH").ok_or("PATH is not set")?;
-            let real = env::split_paths(&path)
-                .map(|dir| dir.join("timeout"))
-                .find(|file| file.is_file())
-                .ok_or("this test needs `timeout`")?;
-            std::os::unix::fs::symlink(real, &link).map_err(|e| e.to_string())?;
+        let path = env::var_os("PATH").ok_or("PATH is not set")?;
+        for name in ["setpriv", "timeout"] {
+            let link = self.home.join("tools").join(name);
+            if !link.exists() {
+                let real = env::split_paths(&path)
+                    .map(|dir| dir.join(name))
+                    .find(|file| file.is_file())
+                    .ok_or_else(|| format!("this test needs `{name}`"))?;
+                std::os::unix::fs::symlink(real, &link).map_err(|e| e.to_string())?;
+            }
         }
         let mut command = self.command(args);
         command

@@ -26,6 +26,7 @@ pub struct Output {
 impl Tool<'_> {
     /// Run to completion or to the time limit. A missing program is an error, not a skip.
     /// `timeout` owns the child, so grandchildren such as solvers die with it.
+    /// `setpriv` ends `timeout` when `csf` itself is killed, so no orphan keeps running.
     pub fn run(&self, argv: &[&str], input: Option<&Path>) -> Result<Output, String> {
         let name = argv.first().copied().unwrap_or_default();
         fs::create_dir_all(self.logs).map_err(|e| e.to_string())?;
@@ -39,15 +40,16 @@ impl Tool<'_> {
             .map_err(|e| e.to_string())?;
         let twin = file.try_clone().map_err(|e| e.to_string())?;
         let stdin = input.map_or(Ok(Stdio::null()), |path| File::open(path).map(Stdio::from));
-        let mut child = Command::new("timeout")
-            .args(["--kill-after=10", &self.limit.as_secs().to_string()])
+        let mut child = Command::new("setpriv")
+            .args(["--pdeathsig", "TERM", "timeout", "--kill-after=10"])
+            .arg(self.limit.as_secs().to_string())
             .args(argv)
             .current_dir(self.cwd)
             .stdin(stdin.map_err(|e| e.to_string())?)
             .stdout(file.try_clone().map_err(|e| e.to_string())?)
             .stderr(twin)
             .spawn()
-            .map_err(|e| format!("cannot start `{name}`: {e}"))?;
+            .map_err(|e| format!("cannot start `setpriv` for `{name}`: {e}"))?;
         let started = Instant::now();
         let mut beat = HEARTBEAT;
         let status = loop {
@@ -77,4 +79,34 @@ fn read(mut file: File) -> Result<String, String> {
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{process::Command, thread::sleep, time::Duration};
+
+    /// The same chain as `run`, under a parent that gets killed.
+    #[test]
+    fn nothing_outlives_a_killed_parent() -> Result<(), String> {
+        let nap = "86399.25";
+        let chain = format!("setpriv --pdeathsig TERM timeout 9 sleep {nap} & wait");
+        let mut parent = Command::new("sh")
+            .args(["-c", &chain])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let running = || {
+            Command::new("pgrep")
+                .args(["-fx", &format!("sleep {nap}")])
+                .output()
+                .map(|found| found.status.success())
+                .map_err(|e| e.to_string())
+        };
+        sleep(Duration::from_millis(500));
+        assert!(running()?, "the child never started");
+        parent.kill().map_err(|e| e.to_string())?;
+        parent.wait().map_err(|e| e.to_string())?;
+        sleep(Duration::from_millis(500));
+        assert!(!running()?, "the child outlived its parent");
+        Ok(())
+    }
 }

@@ -502,12 +502,10 @@ fn tla(c: &Change) -> Verdict {
             "{dir} needs a safety config with an INVARIANT and an expect-violation witness"
         ));
     }
-    let out = c.exec(
-        "tla",
-        &c.root,
-        PROOF_LIMIT,
-        &["bash", "scripts/verify-tla.sh", &dir],
-    )?;
+    // One turn in the shared proof queue for the whole script. Without the wrapper every
+    // config queues again, and waits far longer than it runs.
+    let argv = ["verify-scoped", "bash", "scripts/verify-tla.sh", &dir];
+    let out = c.exec("tla", &c.root, PROOF_LIMIT, &argv)?;
     succeeded(&out, "verify-tla.sh")?;
     let passed = out.text.lines().filter(|l| l.starts_with("ok ")).count();
     let explored = out
