@@ -557,6 +557,8 @@ fn fuzz(s: &Slice) -> Verdict {
         "+nightly",
         "fuzz",
         "run",
+        "--fuzz-dir",
+        "fuzz",
         "machine",
         "--",
         FUZZ_SECONDS,

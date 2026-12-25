@@ -1,5 +1,5 @@
 target/
 .csf/
 states/
-fuzz/corpus/
-fuzz/artifacts/
+**/fuzz/corpus/
+**/fuzz/artifacts/

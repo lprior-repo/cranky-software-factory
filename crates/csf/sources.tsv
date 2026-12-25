@@ -11,3 +11,4 @@ tlaplus	https://github.com/tlaplus/tlaplus	ee917f66ce5cd75fe18845f5fdd9aa0dbdf41
 cargo-mutants	https://github.com/sourcefrog/cargo-mutants	9c6b890a51aa2dc071f555a5f9c7b2d5e7a74663	27.0.0
 cargo-fuzz	https://github.com/rust-fuzz/cargo-fuzz	984c861c8dfea28055254c5f1d2659ab2cd63f76	0.13.2
 basalt	https://github.com/jesdga95/basalt	d7f166a2bbbbb36b6ff986a314fc6ddaad6be1f2	0.11.0
+ninfer-all	https://github.com/iamwavecut/ninfer-all	53211b29bba2905c2560ecf5c4683e87d5fd1767	2026-12-25.1

@@ -2,6 +2,7 @@
 
 mod gates;
 mod lock;
+mod new;
 mod parse;
 mod proc;
 mod repo;
@@ -10,11 +11,16 @@ mod sources;
 
 use gates::{Gate, Slice, FUZZ, GATES, SPEC};
 use repo::Change;
-use std::{path::PathBuf, process::ExitCode, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Instant,
+};
 
 const USAGE: &str = "usage: csf <command> <slice> [gate...]
 
   list                    show every gate and what it proves
+  new SLICE               scaffold slices/SLICE here, never overwriting a file
   spec SLICE              gates that judge the specification alone
   freeze SLICE            lock the approved specification
   gate SLICE NAME...      run the named gates
@@ -95,6 +101,7 @@ fn dispatch(args: &[&str]) -> Result<(), String> {
             Ok(())
         }
         ["sources", dir] => sources::sync(&PathBuf::from(dir)),
+        ["new", name] => new::slice(Path::new("."), name).map(|done| println!("{done}")),
         ["freeze", name] => gates::freeze(&slice(name)?).map(|done| println!("{done}")),
         ["spec", name] => {
             let chosen = SPEC
