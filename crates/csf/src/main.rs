@@ -1,6 +1,8 @@
 //! `csf`: the gates that decide whether a slice is done.
 
+mod comments;
 mod gates;
+mod lean;
 mod lock;
 mod new;
 mod parse;

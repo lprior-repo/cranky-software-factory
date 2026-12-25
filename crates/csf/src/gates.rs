@@ -1,6 +1,7 @@
 //! One function per gate. Every gate fails unless its tool proves it did work.
 
 use crate::{
+    lean,
     lock::{self, Lock},
     new, parse,
     parse::Verdict,
@@ -377,6 +378,9 @@ fn pure(s: &Slice) -> Verdict {
     let manifest = s.read("core/Cargo.toml")?;
     let mut problems = rules::impurities(&core);
     problems.extend(rules::core_dependencies(&manifest));
+    if rules::forbidden_test_harness(&manifest) {
+        problems.push("core/Cargo.toml [[test]] may not set harness = false".to_owned());
+    }
     problems.extend(rules::silenced_lints(&core));
     problems.extend(rules::loosened(&manifest, &s.sources("")?));
     none(problems, "core is pure")
@@ -518,19 +522,18 @@ fn twin(s: &Slice) -> Verdict {
 
 fn veil(s: &Slice) -> Verdict {
     let text = s.read("veil/Model.lean")?;
+    // A model that can print its own verdict, or that opens the kernel, is not
+    // evidence even when Veil's output looks right.
+    none(lean::model(&text), "veil/Model.lean is a Veil model")?;
     let model = absolute(&s.dir.join("veil/Model.lean"))?;
     let home = veil_home(&text)?;
     let out = s.exec("veil", &home, 20 * MINUTE, &["lake", "lean", &model])?;
     judge(&out, "veil", parse::veil(&out.text))
 }
 
-/// Where Veil is installed, once the model asks for kernel-checked proofs.
-pub fn veil_home(model: &str) -> Result<PathBuf, String> {
-    if !model.contains("set_option veil.smt.trust false") || !model.contains("#check_invariants") {
-        return Err(
-            "the Veil model must set veil.smt.trust to false and run #check_invariants".to_owned(),
-        );
-    }
+/// Where Veil is installed. The model itself must ask for kernel-checked
+/// proofs; `lean::model` is what judges that, so this only resolves the path.
+pub fn veil_home(_model: &str) -> Result<PathBuf, String> {
     let home = env::var("VEIL_HOME")
         .or_else(|_| env::var("HOME").map(|h| format!("{h}/.local/share/veil")));
     home.map(PathBuf::from).map_err(|e| e.to_string())
@@ -625,22 +628,29 @@ fn conform(s: &Slice) -> Verdict {
 
 fn flux(s: &Slice) -> Verdict {
     let source = s.read("flux/src/lib.rs")?;
-    if !source.contains("core/src/guards.rs") || !source.contains("should_fail") {
-        return Err(
-            "flux/src/lib.rs must check core/src/guards.rs and keep a should_fail canary"
-                .to_owned(),
-        );
+    let source_code = rules::code_only(&source);
+    let source_paths = rules::strip_comments(&source);
+    if !source_paths.contains("core/src/guards.rs") {
+        return Err("flux/src/lib.rs must check core/src/guards.rs".to_owned());
+    }
+    if !source_code.contains("should_fail") {
+        return Err("flux/src/lib.rs must keep a should_fail canary".to_owned());
     }
     let guards = s.read("core/src/guards.rs")?;
-    if !guards.contains("flux_rs::sig") {
+    let guards_code = rules::code_only(&guards);
+    if !guards_code.contains("flux_rs::sig") {
         return Err("guards.rs has no Flux signature".to_owned());
     }
-    let untried = rules::untried(&guards, &source);
+    let untried = rules::untried(&guards_code, &source_code);
     if !untried.is_empty() {
         return Err(format!(
             "flux/src/lib.rs needs an accepted and a should_fail call of: {}",
             untried.join(", ")
         ));
+    }
+    let canary = rules::canaries(&source_code);
+    if !canary.is_empty() {
+        return Err(canary.join("; "));
     }
     // A fresh target directory: a cached success prints nothing and proves nothing.
     let target = absolute(&s.root)? + "/.csf/flux-target";
@@ -655,10 +665,11 @@ fn flux(s: &Slice) -> Verdict {
     ];
     let out = s.exec("flux", &s.dir.join("flux"), PROOF_LIMIT, &argv)?;
     succeeded(&out, "flux")?;
+    let summary = parse::flux_summary(&out.text)?;
     let checked = format!("Checking {} ", s.package("flux"));
     out.text
         .contains(&checked)
-        .then(|| "guards checked, canaries rejected".to_owned())
+        .then(|| format!("{summary}, guards checked, canaries rejected"))
         .ok_or_else(|| format!("Flux never checked the slice, see {}", out.log.display()))
 }
 

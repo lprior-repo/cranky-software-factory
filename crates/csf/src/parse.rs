@@ -138,47 +138,325 @@ fn covers(report: &str) -> (&str, u64, u64) {
     (name, hit, all)
 }
 
-/// Veil prints one tick per proof goal.
+/// Veil prints one tick per proof goal, under two fixed headers: the
+/// initial state first, then one indented block per action. A ticked line
+/// anywhere else, a missing section, or an action with no properties is a
+/// log that Veil did not print, however many ticks it carries.
 pub fn veil(text: &str) -> Verdict {
     if text.contains("Trusting SMT solver") {
         return Err("Veil trusted the solver: set veil.smt.trust to false".to_owned());
     }
-    if text.contains('❌') || text.contains("error:") || text.contains("error(") {
+    if text.contains('❌')
+        || text.contains("error:")
+        || text.contains("error(")
+        || text.contains("Counterexample")
+    {
         return Err("Veil rejected the model".to_owned());
     }
-    let proved = text
-        .lines()
-        .filter(|l| l.contains("...") && l.contains('✅'))
-        .count();
-    let goals = text.lines().filter(|l| l.contains("...")).count();
-    if proved == 0 || proved != goals {
-        return Err(format!("{proved} of {goals} Veil goals proved"));
+    let init_header = "Initialization must establish the invariant:";
+    let actions_header =
+        "The following set of actions must preserve the invariant and successfully terminate:";
+    let ticked = |line: &str, indent: &str| -> Option<()> {
+        let body = line.strip_prefix(indent)?;
+        if body.starts_with(' ') || body.is_empty() {
+            return None;
+        }
+        let (name, mark) = body.split_once(" ... ")?;
+        if name.is_empty() || name.split_whitespace().count() != 1 || mark != "✅" {
+            return None;
+        }
+        Some(())
+    };
+    let mut phase = 0; // 0 before the headers, 1 initial state, 2 actions
+    let mut initial = 0u64;
+    let mut actions = 0u64;
+    let mut in_action = false;
+    let mut action_properties = 0u64;
+    let mut total_properties = 0u64;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line == init_header {
+            if phase != 0 {
+                return Err("Veil printed the initialization header twice".to_owned());
+            }
+            phase = 1;
+            continue;
+        }
+        if line == actions_header {
+            if phase != 1 || initial == 0 {
+                return Err("Veil printed no ticked initial property".to_owned());
+            }
+            phase = 2;
+            continue;
+        }
+        match phase {
+            1 => {
+                if ticked(line, "  ").is_none() {
+                    return Err(format!("unproved or misplaced Veil line: `{line}`"));
+                }
+                initial += 1;
+                total_properties += 1;
+            }
+            2 => {
+                if let Some(name) = line
+                    .strip_prefix("  ")
+                    .filter(|body| !body.starts_with(' ') && !body.contains(" ... "))
+                {
+                    if in_action && action_properties == 0 {
+                        return Err("Veil printed an action with no proved property".to_owned());
+                    }
+                    if name.is_empty() || name.split_whitespace().count() != 1 {
+                        return Err(format!("unreadable Veil action: `{line}`"));
+                    }
+                    in_action = true;
+                    action_properties = 0;
+                    actions += 1;
+                } else if ticked(line, "    ").is_some() {
+                    if !in_action {
+                        return Err("Veil printed a property before any action".to_owned());
+                    }
+                    action_properties += 1;
+                    total_properties += 1;
+                } else {
+                    return Err(format!("unproved or misplaced Veil line: `{line}`"));
+                }
+            }
+            _ => return Err(format!("Veil output before its headers: `{line}`")),
+        }
     }
-    Ok(format!("{proved} goals proved for unbounded state"))
+    if phase != 2 || initial == 0 || actions == 0 || (in_action && action_properties == 0) {
+        return Err("Veil log is missing its initial state or action properties".to_owned());
+    }
+    Ok(format!(
+        "{total_properties} goals proved for unbounded state"
+    ))
 }
 
-/// Sum the passing tests, refuse ignored ones.
-pub fn tests(text: &str) -> Verdict {
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|l| l.starts_with("test result:"))
-        .collect();
-    if lines
-        .iter()
-        .any(|l| number_before(l, " failed") != Some(0) || number_before(l, " ignored") != Some(0))
-    {
-        return Err("failed or ignored tests".to_owned());
+/// Flux prints one summary per crate it checks, in the form
+/// `summary. N functions processed: C checked; T trusted; I ignored.
+/// K constraints solved. Finished in D`, wrapped in ANSI bold/grey codes
+/// when colour is on. The last summary is the crate under judgment, so it
+/// must show real work: at least one function checked, none ignored, and
+/// the counts adding up. Every summary must at least parse and add up, so
+/// a pasted or truncated line cannot stand in for a run.
+pub fn flux_summary(text: &str) -> Verdict {
+    let mut summaries = Vec::new();
+    for line in strip_ansi(text).lines() {
+        let line = line.trim();
+        if !line.starts_with("summary.") && !line.contains("functions processed:") {
+            continue;
+        }
+        let summary =
+            flux_summary_line(line).ok_or_else(|| format!("malformed Flux summary: `{line}`"))?;
+        if summary.processed != summary.checked + summary.trusted + summary.ignored {
+            return Err(format!(
+                "Flux summary counts do not add up: {} processed, {} checked, {} trusted, {} ignored",
+                summary.processed, summary.checked, summary.trusted, summary.ignored
+            ));
+        }
+        summaries.push(summary);
     }
-    positive(
-        Some(
-            lines
-                .iter()
-                .filter_map(|l| number_before(l, " passed"))
-                .sum(),
-        ),
-        "tests",
-    )
-    .map(|n| format!("{n} tests passed"))
+    let Some(last) = summaries.last() else {
+        return Err("Flux printed no summary".to_owned());
+    };
+    if last.processed == 0 || last.checked == 0 {
+        return Err(format!(
+            "Flux summary shows {} processed, {} checked: nothing was checked",
+            last.processed, last.checked
+        ));
+    }
+    if last.ignored > 0 {
+        return Err(format!(
+            "Flux summary shows {} ignored functions",
+            last.ignored
+        ));
+    }
+    Ok(format!(
+        "{} of {} functions checked, {} constraints solved",
+        last.checked, last.processed, last.constraints
+    ))
+}
+
+struct FluxSummary {
+    processed: u64,
+    checked: u64,
+    trusted: u64,
+    ignored: u64,
+    constraints: u64,
+}
+
+fn flux_summary_line(line: &str) -> Option<FluxSummary> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    if tokens.len() < 16 {
+        return None;
+    }
+    let (head, duration) = tokens.split_at(15);
+    let ["summary.", processed, "functions", "processed:", checked, "checked;", trusted, "trusted;", ignored, "ignored.", constraints, "constraints", "solved.", "Finished", "in"] =
+        head
+    else {
+        return None;
+    };
+    let duration = duration.join(" ");
+    if !flux_duration(&duration) {
+        return None;
+    }
+    Some(FluxSummary {
+        processed: parse_count(processed)?,
+        checked: parse_count(checked)?,
+        trusted: parse_count(trusted)?,
+        ignored: parse_count(ignored)?,
+        constraints: parse_count(constraints)?,
+    })
+}
+
+fn parse_count(token: &str) -> Option<u64> {
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    token.parse().ok()
+}
+
+/// The durations Flux's `fmt_duration` prints: `123ns`, `1.23µs`, `1.23ms`,
+/// `1.23s`, or compounds such as `1m 2s`, `1h 2m 3s`, `1d 2h 3m 4s`.
+fn flux_duration(duration: &str) -> bool {
+    let parts: Vec<&str> = duration.split(' ').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return false;
+    }
+    let mut rank = usize::MAX;
+    for part in &parts {
+        let Some((value, unit_rank)) = duration_part(part) else {
+            return false;
+        };
+        if unit_rank >= rank {
+            return false;
+        }
+        rank = unit_rank;
+        if !decimal(value) {
+            return false;
+        }
+    }
+    parts.len() == 1
+        || duration_part(parts.last().copied().unwrap_or_default()).is_some_and(|(_, r)| r == 3)
+}
+
+fn duration_part(part: &str) -> Option<(&str, usize)> {
+    for (suffix, rank) in [
+        ("ns", 0),
+        ("µs", 1),
+        ("ms", 2),
+        ("s", 3),
+        ("m", 4),
+        ("h", 5),
+        ("d", 6),
+    ] {
+        if let Some(value) = part.strip_suffix(suffix) {
+            return Some((value, rank));
+        }
+    }
+    None
+}
+
+fn decimal(value: &str) -> bool {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    !whole.is_empty()
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && (fraction.is_empty() || fraction.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Remove ANSI escape sequences, so a coloured log parses like a plain one.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.next() == Some('[') {
+                for next in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `running 7 tests`, or `running 1 test` for a single test.
+fn header_count(line: &str) -> Option<u64> {
+    let rest = line.trim_end().strip_prefix("running ")?;
+    let count = rest
+        .strip_suffix(" tests")
+        .or_else(|| rest.strip_suffix(" test"))?;
+    parse_count(count)
+}
+
+/// Sum the passing tests, refuse ignored ones. A `test result:` line is
+/// evidence only inside a `running N tests` block and only when the
+/// `test ... ok` lines above it number exactly what it claims, so a
+/// pasted result line cannot stand in for a run.
+pub fn tests(text: &str) -> Verdict {
+    let mut total: u64 = 0;
+    let mut in_block = false;
+    let mut ok_lines: u64 = 0;
+    let mut announced: u64 = 0;
+    for line in text.lines() {
+        if let Some(count) = header_count(line) {
+            if in_block {
+                return Err("a test run ended without a test result".to_owned());
+            }
+            in_block = true;
+            ok_lines = 0;
+            announced = count;
+            continue;
+        }
+        if line.starts_with("test result:") {
+            if !in_block {
+                return Err("test result without a `running` block".to_owned());
+            }
+            if number_before(line, " failed") != Some(0)
+                || number_before(line, " ignored") != Some(0)
+            {
+                return Err("failed or ignored tests".to_owned());
+            }
+            let passed =
+                number_before(line, " passed").ok_or("test result without a passed count")?;
+            if passed != ok_lines {
+                return Err(format!(
+                    "test result claims {passed} passed but {ok_lines} test lines ran"
+                ));
+            }
+            if passed != announced {
+                return Err(format!(
+                    "the run announced {announced} tests but {passed} passed"
+                ));
+            }
+            total += passed;
+            in_block = false;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("test ") {
+            let ended = rest.trim_end();
+            if ended.ends_with(" ... FAILED") || ended.ends_with(" ... ignored") {
+                return Err("failed or ignored tests".to_owned());
+            }
+            if !ended.ends_with(" ... ok") {
+                return Err(format!("unreadable test line: `{line}`"));
+            }
+            if !in_block {
+                return Err("test output before its `running` header".to_owned());
+            }
+            ok_lines += 1;
+        }
+    }
+    if in_block {
+        return Err("a test run ended without a test result".to_owned());
+    }
+    positive(Some(total), "tests").map(|n| format!("{n} tests passed"))
 }
 
 /// `key=value` counters, as printed by the kit.
@@ -299,21 +577,63 @@ mod tests {
     }
 
     #[test]
-    fn veil_needs_kernel_checked_goals() {
-        assert!(veil("  conservation ... ✅\n").is_ok());
-        assert!(veil("  conservation ... ❌\n").is_err());
-        assert!(veil("  a ... ✅\n  b ... ?\n").is_err());
-        assert!(veil("  a ... ✅\nwarning: Trusting SMT solver for 1 goals").is_err());
+    fn veil_needs_a_full_ticked_log() {
+        let init = "Initialization must establish the invariant:\n  conservation ... ✅\n";
+        let actions = "The following set of actions must preserve the invariant and successfully terminate:\n  post\n    conservation ... ✅\n";
+        let ok = format!("{init}{actions}");
+        assert!(veil(&ok).is_ok());
+        // A ticked line with no section around it is not a Veil log.
+        assert!(veil("  conservation ... ✅\n").is_err());
+        assert!(veil(&format!("{init}  more ... ✅\n")).is_err());
+        // Dropping the initial property, or the action's property, leaves a log
+        // that no Veil run could have printed.
+        assert!(veil(&ok.replacen("  conservation ... ✅\n", "", 1)).is_err());
+        assert!(veil(&ok.replace("  post\n", "  post with space\n")).is_err());
+        assert!(veil(&ok.replace("conservation ... ✅", "conservation ... ❌")).is_err());
+        assert!(veil(&ok.replace("conservation ... ✅", "conservation ... ?")).is_err());
+        assert!(veil(&ok.replace("    conservation ... ✅\n", "")).is_err());
+        assert!(veil(&format!("{init}{actions}")).is_ok());
         assert!(veil("").is_err());
+        assert!(veil(&ok.replace("✅", "✅\nCounterexample (WP):")).is_err());
+        assert!(veil(&ok.replace("✅", "✅\nwarning: Trusting SMT solver for 1 goals")).is_err());
+        assert!(veil(&ok.replace("conservation", "conservation two")).is_err());
     }
 
     #[test]
     fn ignored_tests_are_failures() {
-        let line = "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured";
-        assert!(tests(line).is_ok());
-        assert!(tests(&line.replace("0 ignored", "1 ignored")).is_err());
-        assert!(tests(&line.replace("7 passed", "0 passed")).is_err());
+        let run = "running 7 tests\ntest a ... ok\ntest b ... ok\ntest c ... ok\n\
+            test d ... ok\ntest e ... ok\ntest f ... ok\ntest g ... ok\n\
+            test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured\n";
+        assert!(tests(run).is_ok());
+        assert!(tests(&run.replace("0 ignored", "1 ignored")).is_err());
+        assert!(tests(&run.replace("7 passed", "0 passed")).is_err());
+        assert!(tests(&run.replace("7 passed", "9 passed")).is_err());
         assert!(tests("").is_err());
+        // A result line with no run above it, or a run with no result, is not a test log.
+        assert!(tests("test result: ok. 7 passed; 0 failed; 0 ignored").is_err());
+        assert!(tests("running 7 tests\ntest a ... ok\n").is_err());
+        assert!(tests(&run.replace("test a ... ok\n", "test a ... FAILED\n")).is_err());
+        assert!(tests(&format!("{run}{run}")).is_ok_and(|why| why.starts_with("14 ")));
+        // A package with no tests is not a passing test.
+        assert!(tests("running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored").is_err());
+    }
+
+    #[test]
+    fn flux_summary_needs_honest_counts() {
+        let plain = "summary. 60 functions processed: 2 checked; 58 trusted; 0 ignored. 0 constraints solved. Finished in 1.23s\n";
+        assert!(flux_summary(plain).is_ok());
+        let colored = "\u{1b}[1msummary.\u{1b}[0m 8 functions processed: 8 checked; 0 trusted; 0 ignored. 14 constraints solved. Finished in 123ns\u{1b}[0m\n";
+        assert!(flux_summary(colored).is_ok());
+        let two = format!("{plain}summary. 8 functions processed: 8 checked; 0 trusted; 0 ignored. 14 constraints solved. Finished in 1m 2s\n");
+        assert!(flux_summary(&two).is_ok_and(|s| s.starts_with("8 of 8")));
+        assert!(flux_summary("").is_err());
+        assert!(flux_summary("summary. 0 functions processed: 0 checked; 0 trusted; 0 ignored. 0 constraints solved. Finished in 1ns\n").is_err());
+        assert!(flux_summary("summary. 8 functions processed: 0 checked; 8 trusted; 0 ignored. 0 constraints solved. Finished in 1ns\n").is_err());
+        assert!(flux_summary("summary. 8 functions processed: 7 checked; 0 trusted; 1 ignored. 0 constraints solved. Finished in 1ns\n").is_err());
+        assert!(flux_summary("summary. 8 functions processed: 7 checked; 0 trusted; 0 ignored. 0 constraints solved. Finished in 1ns\n").is_err());
+        assert!(flux_summary("summary. 8 functions processed: 8 checked; 0 trusted; 0 ignored. 14 constraints solved.\n").is_err());
+        assert!(flux_summary("summary. 8 functions processed: 8 checked; 0 trusted; 0 ignored. 14 constraints solved. Finished in yesterday\n").is_err());
+        assert!(flux_summary(&format!("{plain}summary. 1 function processed: 1 checked; 0 trusted; 0 ignored. 0 constraints solved. Finished in 1ns\n")).is_err());
     }
 
     #[test]

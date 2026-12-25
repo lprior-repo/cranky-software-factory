@@ -139,6 +139,45 @@ fn function(text: &str) -> Option<&str> {
         .next()
 }
 
+/// The Flux canary pair: one function Flux must accept, whose signature asks
+/// for `i32[1]` and which carries no `should_fail`, and one it must refuse,
+/// asking for `i32[2]` under `should_fail`. A canary softened to the signature
+/// that matches its body, or a `should_fail` dropped, would let a contract go
+/// slack without the run noticing. Attributes are read per function, so a
+/// `should_fail` on the wrong function does not count for this one.
+pub fn canaries(code: &str) -> Vec<String> {
+    let mut accepting = 0usize;
+    let mut rejecting = 0usize;
+    let mut attributes = String::new();
+    for line in code.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("#[") {
+            attributes.push_str(trimmed);
+            attributes.push(' ');
+            continue;
+        }
+        if trimmed.contains("fn ") {
+            let must_fail = attributes.contains("should_fail");
+            if attributes.contains("sig(fn() -> i32[1])") && !must_fail {
+                accepting += 1;
+            }
+            if attributes.contains("sig(fn() -> i32[2])") && must_fail {
+                rejecting += 1;
+            }
+        }
+        attributes.clear();
+    }
+    if accepting > 0 && rejecting > 0 {
+        return Vec::new();
+    }
+    vec![
+        "flux/src/lib.rs must keep both Flux canary signatures: an accepting `sig(fn() -> i32[1])` with no `should_fail`, and a rejecting `sig(fn() -> i32[2])` with `should_fail`".to_owned(),
+    ]
+}
+
 /// Guards that Flux is not shown both accepting and rejecting.
 pub fn untried(guards: &str, checks: &str) -> Vec<String> {
     let (rejected, accepted): (Vec<&str>, Vec<&str>) = checks
@@ -300,33 +339,8 @@ pub fn impurities(core: &[Source]) -> Vec<String> {
 
 const PRINTS: [&str; 5] = ["println", "eprintln", "print", "eprint", "dbg"];
 
-/// Added comment lines, by the comment syntax of each language.
-pub fn comments(added: &[Source]) -> Vec<String> {
-    const SYNTAX: [(&str, &[&str]); 5] = [
-        ("rs", &["//", "/*"]),
-        ("tla", &["\\*", "(*"]),
-        ("lean", &["--", "/-"]),
-        ("sql", &["--", "/*"]),
-        ("sh", &["# "]),
-    ];
-    added
-        .iter()
-        .flat_map(|source| {
-            let extension = source.path.rsplit('.').next().unwrap_or_default();
-            let openers = SYNTAX
-                .iter()
-                .find(|(e, _)| *e == extension)
-                .map_or(&[][..], |(_, o)| o);
-            source.text.lines().filter_map(move |line| {
-                let code = line.trim_start();
-                let found = openers
-                    .iter()
-                    .any(|open| code.starts_with(open) || code.contains(&format!(" {open} ")));
-                found.then(|| format!("{}: comment `{}`", source.path, code.trim_end()))
-            })
-        })
-        .collect()
-}
+/// The comment rule lives in its own module: it needs a per-language lexer.
+pub use crate::comments::comments;
 
 /// Lints may be switched off in the core only for arithmetic that a prover covers:
 /// one `clippy::arithmetic_side_effects` in lib.rs, on `mod guards`.
@@ -399,6 +413,29 @@ pub fn core_dependencies(manifest: &str) -> Vec<String> {
                 .then(|| name.to_owned())
         })
         .collect()
+}
+
+/// Cargo permits `harness = false` for benchmarks, but a test target with no
+/// libtest harness can report success without running its tests. Walk TOML
+/// array-table headers rather than matching the word in an unrelated target.
+pub fn forbidden_test_harness(manifest: &str) -> bool {
+    let mut table = "";
+    for raw in manifest.lines() {
+        let line = raw.split('#').next().unwrap_or_default().trim();
+        if line.starts_with("[[") && line.ends_with("]]") {
+            table = line.trim_start_matches("[[").trim_end_matches("]]").trim();
+            continue;
+        }
+        if table == "test" {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if key.trim() == "harness" && value.trim() == "false" {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Requirement ids declared as `- R1. ...`.
@@ -1167,16 +1204,6 @@ mod tests {
     }
 
     #[test]
-    fn comments_are_found_but_urls_are_not() {
-        let count = |path: &str, text: &str| comments(&source(path, text)).len();
-        assert_eq!(count("a.rs", "/// doc\nlet x = 1; // why\nlet y = 2;"), 2);
-        assert_eq!(count("a.rs", "let url = \"https://example.com\";"), 0);
-        assert_eq!(count("A.tla", "Init == x = 0 \\* start\n(* block *)"), 2);
-        assert_eq!(count("Model.lean", "-- note\nsafety [a] x = y"), 1);
-        assert_eq!(count("w.tsv", "# header"), 0);
-    }
-
-    #[test]
     fn checks_cannot_be_loosened() {
         let ok = "#[allow(\n    clippy::arithmetic_side_effects,\n    reason = \"proved\"\n)]\npub mod guards;";
         let silenced = |text: &str| silenced_lints(&source("core/src/lib.rs", text)).len();
@@ -1189,6 +1216,23 @@ mod tests {
             loosened("[dependencies]", &source("core/clippy.toml", "")).len(),
             2
         );
+    }
+
+    #[test]
+    fn test_harness_false_only_rejected_in_test_tables() {
+        assert!(forbidden_test_harness(
+            "[[test]]\nname = \"x\"\nharness = false"
+        ));
+        assert!(forbidden_test_harness(
+            "[[test]]\nname = \"x\"\nharness = false # no runner"
+        ));
+        assert!(!forbidden_test_harness(
+            "[[bench]]\nname = \"x\"\nharness = false"
+        ));
+        assert!(!forbidden_test_harness("[package]\nautotests = false\n"));
+        assert!(!forbidden_test_harness(
+            "[[bin]]\nname = \"x\"\ntest = false"
+        ));
     }
 
     #[test]

@@ -22,6 +22,17 @@ pub mod guards;
 #[flux_rs::sig(fn(bool[true]))]
 fn must_hold(_: bool) {}
 
+#[cfg_attr(flux, flux_rs::sig(fn() -> i32[1]))]
+fn csf_canary_accepts() -> i32 {
+    1
+}
+
+#[cfg_attr(flux, flux_rs::sig(fn() -> i32[2]))]
+#[flux_rs::should_fail]
+fn csf_canary_rejects() -> i32 {
+    1
+}
+
 #[flux_rs::sig(fn(Option<u64[2]>[true]))]
 fn must_be_two(_: Option<u64>) {}
 

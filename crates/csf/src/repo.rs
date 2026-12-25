@@ -6,6 +6,7 @@ use crate::{
         absolute, covered, judge, none, scratch, succeeded, text_of, veil_home, walk, Gate, MINUTE,
         PROOF_LIMIT,
     },
+    lean,
     lock::{self, Lock},
     parse::{self, Verdict},
     proc::{Output, Tool},
@@ -350,6 +351,16 @@ fn scope(c: &Change) -> Verdict {
     if c.files.is_empty() {
         return Err("nothing changed".to_owned());
     }
+    let mut manifest_problems = Vec::new();
+    for file in c.files.iter().filter(|f| f.ends_with("Cargo.toml")) {
+        let text = fs::read_to_string(c.root.join(file)).map_err(|e| format!("{file}: {e}"))?;
+        if rules::forbidden_test_harness(&text) {
+            manifest_problems.push(format!("{file}: [[test]] may not set harness = false"));
+        }
+    }
+    if !manifest_problems.is_empty() {
+        return Err(manifest_problems.join("\n     "));
+    }
     let outside = c
         .files
         .iter()
@@ -558,6 +569,10 @@ fn veil(c: &Change) -> Verdict {
     for model in &models {
         let path = c.root.join(model);
         let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let problems = lean::model(&text);
+        if !problems.is_empty() {
+            return Err(format!("{model}: {}", problems.join("; ")));
+        }
         let out = c.exec(
             &veil_log(model),
             &veil_home(&text)?,
@@ -638,11 +653,10 @@ fn tla(c: &Change) -> Verdict {
 
 fn flux(c: &Change) -> Verdict {
     let proofs = c.proofs("specs/flux/")?;
+    let mut summary = Vec::new();
     for proof in &proofs {
         let text = fs::read_to_string(c.root.join(proof)).map_err(|e| e.to_string())?;
-        if !text.contains("should_fail") {
-            return Err(format!("{proof} needs a should_fail canary"));
-        }
+        let code = rules::code_only(&text);
         let output = absolute(&c.root)? + "/.csf/flux.rmeta";
         let argv = [
             "flux",
@@ -658,11 +672,25 @@ fn flux(c: &Change) -> Verdict {
             &output,
             proof,
         ];
-        succeeded(&c.exec("flux", &c.root, PROOF_LIMIT, &argv)?, "flux")?;
+        let out = c.exec("flux", &c.root, PROOF_LIMIT, &argv)?;
+        let proof_summary =
+            parse::flux_summary(&out.text).map_err(|why| format!("{proof}: {why}"))?;
+        if out.ok {
+            summary.push(format!("{proof}: {proof_summary}"));
+        } else if (code.contains("should_fail") || code.contains("flux_expect_violation"))
+            && out.text.contains("E0999")
+        {
+            summary.push(format!(
+                "{proof}: expected refinement violation, {proof_summary}"
+            ));
+        } else {
+            return Err(format!("{proof}: flux failed, see {}", out.log.display()));
+        }
     }
     Ok(format!(
-        "{} Flux files hold, canaries rejected",
-        proofs.len()
+        "{} Flux files hold: {}",
+        proofs.len(),
+        summary.join(", ")
     ))
 }
 

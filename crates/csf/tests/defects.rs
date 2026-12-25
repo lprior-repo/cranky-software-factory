@@ -264,7 +264,7 @@ const RUNS: [Defect; 11] = [
     },
 ];
 
-const PROOFS_SEEDED: [Defect; 24] = [
+const PROOFS_SEEDED: [Defect; 28] = [
     Defect {
         gate: "veil",
         name: "conservation drops a term",
@@ -443,6 +443,42 @@ const PROOFS_SEEDED: [Defect; 24] = [
         from: "    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n",
         to: "    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n    kani::assume(before.posted() > before.posted());\n",
         verdict: "no kani::cover after the last assumption in: funds_are_conserved",
+        log: None,
+    },
+    Defect {
+        gate: "pure",
+        name: "a test target with no harness",
+        file: "slices/holds/core/Cargo.toml",
+        from: "[lints]\nworkspace = true",
+        to: "[lints]\nworkspace = true\n\n[[test]]\nname = \"fake\"\nharness = false",
+        verdict: "[[test]] may not set harness = false",
+        log: None,
+    },
+    Defect {
+        gate: "veil",
+        name: "a printed Veil verdict instead of a proof",
+        file: VEIL,
+        from: "#check_invariants",
+        to: "#eval IO.println \"  conservation ... ✅\"",
+        verdict: "the Veil model uses `#eval`",
+        log: None,
+    },
+    Defect {
+        gate: "flux",
+        name: "a softened Flux canary",
+        file: FLUX,
+        from: "#[cfg_attr(flux, flux_rs::sig(fn() -> i32[2]))]\n#[flux_rs::should_fail]\nfn csf_canary_rejects()",
+        to: "#[cfg_attr(flux, flux_rs::sig(fn() -> i32[1]))]\n#[flux_rs::should_fail]\nfn csf_canary_rejects()",
+        verdict: "both Flux canary signatures",
+        log: None,
+    },
+    Defect {
+        gate: "flux",
+        name: "a missing Flux canary",
+        file: FLUX,
+        from: "#[cfg_attr(flux, flux_rs::sig(fn() -> i32[1]))]\nfn csf_canary_accepts() -> i32 {\n    1\n}\n",
+        to: "",
+        verdict: "both Flux canary signatures",
         log: None,
     },
     Defect {

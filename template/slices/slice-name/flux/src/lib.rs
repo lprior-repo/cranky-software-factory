@@ -26,3 +26,14 @@ pub mod guards;
 /// Call this with a fact that Flux has to prove.
 #[flux_rs::sig(fn(bool[true]))]
 pub fn must_hold(_: bool) {}
+
+#[cfg_attr(flux, flux_rs::sig(fn() -> i32[1]))]
+fn csf_canary_accepts() -> i32 {
+    1
+}
+
+#[cfg_attr(flux, flux_rs::sig(fn() -> i32[2]))]
+#[flux_rs::should_fail]
+fn csf_canary_rejects() -> i32 {
+    1
+}
