@@ -3,7 +3,8 @@
 
 use crate::{
     gates::{
-        absolute, judge, none, succeeded, text_of, veil_home, walk, Gate, MINUTE, PROOF_LIMIT,
+        absolute, judge, none, scratch, succeeded, text_of, veil_home, walk, Gate, MINUTE,
+        PROOF_LIMIT,
     },
     lock::{self, Lock},
     parse::{self, Verdict},
@@ -553,6 +554,7 @@ fn verus(c: &Change) -> Verdict {
     let binary = env::var("VERUS_BIN").unwrap_or_else(|_| "verus".to_owned());
     let mut summary = Vec::new();
     for proof in c.proofs("specs/verus/")? {
+        let source = absolute(&c.root.join(proof))?;
         let argv = [
             "verify-scoped",
             &binary,
@@ -563,9 +565,9 @@ fn verus(c: &Change) -> Verdict {
             "--cfg",
             "inventory_verus",
             "--no-cheating",
-            proof,
+            &source,
         ];
-        let out = c.exec("verus", &c.root, PROOF_LIMIT, &argv)?;
+        let out = c.exec("verus", &scratch(&c.root)?, PROOF_LIMIT, &argv)?;
         summary.push(judge(&out, "verus", parse::verus(&out.text))?);
     }
     Ok(summary.join(", "))

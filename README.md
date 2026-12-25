@@ -55,6 +55,21 @@ tool. The link between TLA+ and Rust is checked only within TLC's bounds.
 - `reference/holds`: a worked example, credit holds with eight requirements
 - `.fabro/workflows`: the pipeline
 
+## Get all the code
+
+`crates/csf/sources.tsv` pins the exact commit of every tool: Fabro, Veil, Flux,
+Verus, Kani, TLA+, `cargo-mutants`, `cargo-fuzz` and the Basalt model server.
+
+```sh
+csf sources ../csf-sources
+```
+
+It clones them all, and never overwrites a clone with local edits or commits. To
+use your own changes to a tool, point its line at your fork and commit. This pulls
+source code only: it does not build or install the tools.
+
+`deploy/` holds the Fabro settings and the systemd user units.
+
 ## Try the gates
 
 ```sh

@@ -1,0 +1,78 @@
+_version = 1
+
+# Local-only Fabro server. Model traffic goes only to the two GPU servers on this machine.
+[server.listen]
+type = "tcp"
+address = "127.0.0.1:32276"
+
+[server.api]
+url = "http://127.0.0.1:32276/api/v1"
+
+[server.web]
+enabled = true
+url = "http://127.0.0.1:32276"
+
+[server.auth]
+methods = ["dev-token"]
+
+[server.sandbox.providers.local]
+enabled = true
+
+[server.sandbox.providers.docker]
+enabled = false
+
+[server.sandbox.providers.daytona]
+enabled = false
+
+[server.scheduler]
+max_concurrent_runs = 2
+
+[cli.target]
+type = "http"
+url = "http://127.0.0.1:32276/api/v1"
+
+[cli.updates]
+check = false
+
+[run.environment]
+id = "local"
+
+[run.model]
+provider = "gpu5090"
+name = "glimmer-5090"
+
+# RTX 5090: basalt.service, 8 slots, 128K context.
+[llm.providers.gpu5090]
+display_name = "RTX 5090 (basalt)"
+base_url = "http://127.0.0.1:11000/v1"
+auth = { type = "none" }
+priority = 100
+default_model = "glimmer-5090"
+
+[llm.providers.gpu5090.models."glimmer-5090"]
+display_name = "Muse Glimmer 1.5 30B on RTX 5090"
+api_model = "muse-glimmer-1.5-30b"
+family = "muse-glimmer"
+limits = { context_tokens = 131072, max_output_tokens = 16384 }
+capabilities = { text = true, tools = true, reasoning = true, reasoning_effort = { low = true, medium = true, high = true, xhigh = true } }
+protocol_options = { reasoning_effort_levels = true }
+small_default = true
+probe = true
+
+# RTX 3090: glimmer-3090.service, 4 slots, 128K context.
+[llm.providers.gpu3090]
+display_name = "RTX 3090 (ninfer)"
+base_url = "http://127.0.0.1:11001/v1"
+auth = { type = "none" }
+priority = 90
+default_model = "glimmer-3090"
+
+[llm.providers.gpu3090.models."glimmer-3090"]
+display_name = "Muse Glimmer 1.5 30B on RTX 3090"
+api_model = "muse-glimmer-1.5-30b"
+family = "muse-glimmer"
+limits = { context_tokens = 131072, max_output_tokens = 16384 }
+capabilities = { text = true, tools = true, reasoning = true, reasoning_effort = { low = true, medium = true, high = true, xhigh = true } }
+protocol_options = { reasoning_effort_levels = true }
+small_default = true
+probe = true

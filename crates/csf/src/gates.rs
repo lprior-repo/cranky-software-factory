@@ -380,6 +380,13 @@ pub fn veil_home(model: &str) -> Result<PathBuf, String> {
     home.map(PathBuf::from).map_err(|e| e.to_string())
 }
 
+/// Verus leaves a compiled library in its working directory, so keep it out of the sources.
+pub fn scratch(root: &Path) -> Result<PathBuf, String> {
+    let dir = root.join(".csf/verus");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
 pub fn absolute(path: &Path) -> Result<String, String> {
     fs::canonicalize(path)
         .map(|p| p.to_string_lossy().into_owned())
@@ -492,8 +499,9 @@ fn flux(s: &Slice) -> Verdict {
 }
 
 fn verus(s: &Slice) -> Verdict {
-    let argv = ["verus", "--crate-type=lib", "--no-cheating", "src/lib.rs"];
-    let out = s.exec("verus", &s.dir.join("core"), PROOF_LIMIT, &argv)?;
+    let source = absolute(&s.dir.join("core/src/lib.rs"))?;
+    let argv = ["verus", "--crate-type=lib", "--no-cheating", &source];
+    let out = s.exec("verus", &scratch(&s.root)?, PROOF_LIMIT, &argv)?;
     judge(&out, "verus", parse::verus(&out.text))
 }
 

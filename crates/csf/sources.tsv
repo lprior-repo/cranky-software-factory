@@ -1,0 +1,13 @@
+# Exact source of every tool the factory uses: name, repository, commit, version.
+# To use your own changes, point a line at your fork and its commit, then run
+# csf sources DIR
+fabro	https://github.com/fabro-sh/fabro	f4df4ee328ed9b094a94a4b41c079d5d214c7b98	v0.457.0-nightly.0
+veil	https://github.com/verse-lab/veil	d618dab314bf67d96f78e1ef226e9b2eb45f9080	v4.36.0
+flux	https://github.com/flux-rs/flux	4d329f2399d4c2bd9ea7dbf7453ab8ed3811730c	4d329f2
+verus	https://github.com/verus-lang/verus	9bf4bf1cba4164e55168d536173cd2cdacd14cd1	0.2026.05.05.d03e906
+verus-aws-inventory	https://github.com/verus-lang/verus	d8ac11accc6e2977d3f2b528d81cca437b47f18f	0.2026.12.06.d8ac11a
+kani	https://github.com/model-checking/kani	0d2328a93f0e0ff66132d6bfa1a7d884877cf862	0.68.0
+tlaplus	https://github.com/tlaplus/tlaplus	ee917f66ce5cd75fe18845f5fdd9aa0dbdf41e9c	2026.12.06.053005
+cargo-mutants	https://github.com/sourcefrog/cargo-mutants	9c6b890a51aa2dc071f555a5f9c7b2d5e7a74663	27.0.0
+cargo-fuzz	https://github.com/rust-fuzz/cargo-fuzz	984c861c8dfea28055254c5f1d2659ab2cd63f76	0.13.2
+basalt	https://github.com/jesdga95/basalt	d7f166a2bbbbb36b6ff986a314fc6ddaad6be1f2	0.11.0

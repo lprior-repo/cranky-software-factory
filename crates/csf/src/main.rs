@@ -6,6 +6,7 @@ mod parse;
 mod proc;
 mod repo;
 mod rules;
+mod sources;
 
 use gates::{Gate, Slice, FUZZ, GATES, SPEC};
 use repo::Change;
@@ -20,6 +21,7 @@ const USAGE: &str = "usage: csf <command> <slice> [gate...]
   verify SLICE            run every exact gate
   certify SLICE           frozen spec, every exact gate, then fuzzing
 
+  sources DIR             clone the pinned source of every tool
   repo spec|freeze|verify|certify ID
                           the same for a change to an existing repository,
                           compared with the commit in CSF_BASE
@@ -92,6 +94,7 @@ fn dispatch(args: &[&str]) -> Result<(), String> {
             }
             Ok(())
         }
+        ["sources", dir] => sources::sync(&PathBuf::from(dir)),
         ["freeze", name] => gates::freeze(&slice(name)?).map(|done| println!("{done}")),
         ["spec", name] => {
             let chosen = SPEC
