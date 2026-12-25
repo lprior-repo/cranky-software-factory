@@ -209,12 +209,44 @@ impl Change {
         }
     }
 
-    fn tla_dir(&self) -> String {
-        format!("specs/tla/assessment_{}", self.id)
+    /// The TLA+ directory this change touched. The repo names it after the
+    /// file stem (`assessment_wnetwork03` for `aiwnetwork03`), not the id,
+    /// so discover it from the change instead of guessing.
+    fn tla_dir(&self) -> Result<String, String> {
+        let mut dirs: Vec<String> = self
+            .files
+            .iter()
+            .map(String::as_str)
+            .filter_map(|f| f.strip_prefix("specs/tla/").and_then(|rest| rest.split_once('/')))
+            .map(|(dir, _)| format!("specs/tla/{dir}"))
+            .collect();
+        dirs.sort_unstable();
+        dirs.dedup();
+        if dirs.is_empty() {
+            return Err("no TLA+ directory under specs/tla/ in this change".to_owned());
+        }
+        let preferred = format!("specs/tla/assessment_{}", self.id);
+        let fallback = dirs[0].clone();
+        Ok(dirs
+            .into_iter()
+            .find(|dir| *dir == preferred)
+            .unwrap_or(fallback))
     }
 
-    fn veil_model(&self) -> PathBuf {
-        self.root.join(format!("specs/veil/{}/Model.lean", self.id))
+    fn veil_model(&self) -> Result<PathBuf, String> {
+        let found: Vec<&str> = self
+            .files
+            .iter()
+            .map(String::as_str)
+            .filter(|f| f.starts_with("specs/veil/") && f.ends_with(".lean"))
+            .collect();
+        if let Some(model) = found.iter().find(|f| f.contains(&self.id)) {
+            return Ok(self.root.join(model));
+        }
+        if let Some(model) = found.first() {
+            return Ok(self.root.join(model));
+        }
+        Ok(self.root.join(format!("specs/veil/{}/Model.lean", self.id)))
     }
 
     fn kani_dir(&self) -> PathBuf {
@@ -470,7 +502,7 @@ fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<
 }
 
 fn veil(c: &Change) -> Verdict {
-    let model = c.veil_model();
+    let model = c.veil_model()?;
     let text = fs::read_to_string(&model).map_err(|e| format!("{}: {e}", model.display()))?;
     let out = c.exec(
         "veil",
@@ -482,7 +514,7 @@ fn veil(c: &Change) -> Verdict {
 }
 
 fn tla(c: &Change) -> Verdict {
-    let dir = c.tla_dir();
+    let dir = c.tla_dir()?;
     let mut sources = Vec::new();
     walk(&c.root.join(&dir), &mut sources)?;
     let configs: Vec<&Source> = sources
@@ -741,9 +773,9 @@ fn mutants(c: &Change) -> Verdict {
 /// The TLA+ and Veil files of this item.
 fn specification(c: &Change) -> Result<Vec<PathBuf>, String> {
     let mut sources = Vec::new();
-    walk(&c.root.join(c.tla_dir()), &mut sources)?;
+    walk(&c.root.join(c.tla_dir()?), &mut sources)?;
     let mut files: Vec<PathBuf> = sources.into_iter().map(|s| PathBuf::from(s.path)).collect();
-    files.push(c.veil_model());
+    files.push(c.veil_model()?);
     files.sort();
     Ok(files)
 }
