@@ -10,6 +10,12 @@ enum Option<T> {
     Some(T),
 }
 
+#[flux_rs::extern_spec]
+impl<T> Option<T> {
+    #[flux_rs::sig(fn(&Option<T>[@some]) -> bool[some])]
+    const fn is_some(&self) -> bool;
+}
+
 #[path = "../../core/src/guards.rs"]
 pub mod guards;
 

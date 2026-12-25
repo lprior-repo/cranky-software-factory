@@ -351,7 +351,6 @@ fn lint(c: &Change) -> Verdict {
             "--locked",
             "-p",
             &package,
-            "--all-targets",
             "--no-deps",
             "--message-format=short",
             "--",

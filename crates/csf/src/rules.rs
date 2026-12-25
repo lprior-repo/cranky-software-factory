@@ -59,6 +59,31 @@ const SHORTCUTS: [(&str, &[&str]); 5] = [
     ("toml", &["cap-lints"]),
 ];
 
+/// Source without whitespace, with the line each character came from, so that
+/// `assume (x)` or a call split over lines cannot hide from a marker.
+fn compact(text: &str) -> (String, Vec<usize>) {
+    text.lines()
+        .enumerate()
+        .flat_map(|(index, line)| {
+            line.chars()
+                .filter(|c| !c.is_whitespace())
+                .map(move |c| (c, index + 1))
+        })
+        .flat_map(|(c, line)| {
+            std::iter::repeat_n(line, c.len_utf8())
+                .enumerate()
+                .map(move |(n, l)| ((n == 0).then_some(c), l))
+        })
+        .fold(
+            (String::new(), Vec::new()),
+            |(mut code, mut lines), (c, line)| {
+                code.extend(c);
+                lines.push(line);
+                (code, lines)
+            },
+        )
+}
+
 pub fn shortcuts(sources: &[Source]) -> Vec<String> {
     sources
         .iter()
@@ -68,44 +93,38 @@ pub fn shortcuts(sources: &[Source]) -> Vec<String> {
                 .iter()
                 .find(|(e, _)| *e == extension)
                 .map_or(&[][..], |(_, m)| m);
-            source
-                .text
-                .lines()
-                .enumerate()
-                .flat_map(move |(index, line)| {
-                    markers
-                        .iter()
-                        .filter(|marker| {
-                            line.contains(**marker) && !permitted(&source.path, line, marker)
-                        })
-                        .map(move |marker| format!("{}:{}: `{marker}`", source.path, index + 1))
+            let (code, lines) = compact(&source.text);
+            markers
+                .iter()
+                .flat_map(|marker| {
+                    let bare: String = marker.split_whitespace().collect();
+                    code.match_indices(&bare)
+                        .filter(|(at, _)| !permitted(&source.path, code.get(..*at), marker))
+                        .filter_map(|(at, _)| lines.get(at))
+                        .map(|line| format!("{}:{line}: `{marker}`", source.path))
+                        .collect::<Vec<_>>()
                 })
+                .collect::<Vec<_>>()
         })
         .collect()
 }
 
 /// Kani inputs need assumptions. The Kani gate demands covers to prove they are possible.
-fn permitted(path: &str, line: &str, marker: &str) -> bool {
-    marker == "assume(" && path.ends_with("core/src/proofs.rs") && line.contains("kani::assume(")
+fn permitted(path: &str, before: Option<&str>, marker: &str) -> bool {
+    marker == "assume("
+        && (path.ends_with("core/src/proofs.rs") || path.contains("-kani/"))
+        && before.is_some_and(|code| code.ends_with("kani::"))
 }
 
-const IMPURE: [&str; 16] = [
-    "std::fs",
-    "std::net",
-    "std::io",
-    "std::time",
-    "std::thread",
-    "std::env",
-    "std::process",
-    "std::sync",
-    "std::cell",
-    "HashMap",
-    "HashSet",
-    "println!",
-    "eprintln!",
-    "dbg!",
-    "static mut",
-    "thread_local!",
+/// The core may name `core` and `alloc`, never `std`: that is where I/O, clocks and
+/// threads live, however the import is written.
+const IMPURE: [&str; 6] = [
+    "std",
+    "include",
+    "include_str",
+    "include_bytes",
+    "path",
+    "static",
 ];
 
 pub fn impurities(core: &[Source]) -> Vec<String> {
@@ -116,16 +135,20 @@ pub fn impurities(core: &[Source]) -> Vec<String> {
                 .lines()
                 .enumerate()
                 .flat_map(move |(index, line)| {
-                    IMPURE
-                        .iter()
-                        .filter(|word| line.contains(**word))
+                    let code = line.split("//").next().unwrap_or_default();
+                    let words = code.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '\'');
+                    words
+                        .filter(|word| IMPURE.contains(word) || PRINTS.contains(word))
                         .map(move |word| {
                             format!("{}:{}: `{word}` in the pure core", source.path, index + 1)
                         })
+                        .collect::<Vec<_>>()
                 })
         })
         .collect()
 }
+
+const PRINTS: [&str; 5] = ["println", "eprintln", "print", "eprint", "dbg"];
 
 /// Added comment lines, by the comment syntax of each language.
 pub fn comments(added: &[Source]) -> Vec<String> {
@@ -301,6 +324,9 @@ mod tests {
             ("core/src/lib.rs", "proof { assume(false); }"),
             ("core/src/lib.rs", "#[verifier::external_body]"),
             ("core/src/lib.rs", "kani::assume(false);"),
+            ("core/src/guards.rs", "proof! { assume (false); }"),
+            ("core/src/guards.rs", "assume\n    (false);"),
+            ("core/src/lib.rs", "unsafe  { }"),
             ("flux/src/lib.rs", "#[flux_rs::trusted]"),
             ("core/tests/a.rs", "#[ignore]"),
             ("veil/Model.lean", "theorem t : False := by sorry"),

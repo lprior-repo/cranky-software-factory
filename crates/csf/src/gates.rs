@@ -498,6 +498,14 @@ fn verus(s: &Slice) -> Verdict {
 }
 
 fn kani(s: &Slice) -> Verdict {
+    if !s
+        .read("core/src/lib.rs")?
+        .contains("#[cfg(kani)]\nmod proofs;")
+    {
+        return Err(
+            "core/src/lib.rs must keep its harnesses in `#[cfg(kani)] mod proofs;`".to_owned(),
+        );
+    }
     let harnesses = text_of(&s.sources("core/src")?)
         .matches("#[kani::proof]")
         .count();
@@ -523,6 +531,9 @@ fn mutants(s: &Slice) -> Verdict {
         "--colors",
         "never",
         "--no-shuffle",
+        // Kani harnesses are not compiled by `cargo test`. The Kani gate runs them.
+        "--exclude",
+        "**/proofs.rs",
     ];
     let out = s.exec("mutants", &s.root, 60 * MINUTE, &argv)?;
     let caught = parse::number_before(&out.text, " caught").unwrap_or(0);
