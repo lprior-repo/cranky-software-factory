@@ -7,20 +7,43 @@ pub struct Source {
     pub text: String,
 }
 
-/// Harnesses with no `kani::cover` below their last `kani::assume`. A cover above it
-/// is reached even when the assumption is impossible.
+/// Harnesses with no `kani::cover` below their last assumption, made directly or
+/// by a helper. A cover above it is reached even when the assumption is impossible.
 pub fn uncovered(text: &str) -> Vec<String> {
+    let assuming = assuming(text);
     text.split("#[kani::proof]")
         .skip(1)
         .filter_map(|rest| {
             let body = rest.split("\n}").next().unwrap_or(rest);
-            let covered = body.rfind("kani::cover").is_some_and(|cover| {
-                body.rfind("kani::assume")
-                    .is_none_or(|assume| assume < cover)
-            });
+            let last = assuming.iter().filter_map(|call| body.rfind(call)).max();
+            let covered = body
+                .rfind("kani::cover")
+                .is_some_and(|cover| last.is_none_or(|assume| assume < cover));
             (!covered).then(|| function(body).unwrap_or("a harness").to_owned())
         })
         .collect()
+}
+
+/// Calls that assume something: `kani::assume` and every function that reaches it.
+fn assuming(text: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::from(["kani::assume".to_owned()]);
+    loop {
+        let more: BTreeSet<String> = text
+            .split("fn ")
+            .skip(1)
+            .filter(|item| {
+                let body = item.split_once('{').map_or("", |(_, body)| body);
+                found.iter().any(|call| body.contains(call))
+            })
+            .filter_map(|item| item.split(['(', '<']).next())
+            .map(|name| format!("{name}("))
+            .filter(|call| !found.contains(call))
+            .collect();
+        if more.is_empty() {
+            return found;
+        }
+        found.extend(more);
+    }
 }
 
 fn function(text: &str) -> Option<&str> {
@@ -365,6 +388,10 @@ mod tests {
         let early = "#[kani::proof]\nfn b() {\n    kani::cover!(y);\n    kani::assume(x);\n}\n";
         let none = "#[kani::proof]\nfn c() {\n}\n";
         assert_eq!(uncovered(&[good, early, none, good].concat()), ["b", "c"]);
+        let helpers = "fn inner() {\n    kani::assume(x);\n}\nfn outer() {\n    inner();\n}\n";
+        let late = "#[kani::proof]\nfn d() {\n    kani::cover!(y);\n    outer();\n}\n";
+        let fine = "#[kani::proof]\nfn e() {\n    outer();\n    kani::cover!(y);\n}\n";
+        assert_eq!(uncovered(&[helpers, late, fine].concat()), ["d"]);
     }
 
     #[test]
