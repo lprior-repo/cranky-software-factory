@@ -127,6 +127,34 @@ pub fn impurities(core: &[Source]) -> Vec<String> {
         .collect()
 }
 
+/// Added comment lines, by the comment syntax of each language.
+pub fn comments(added: &[Source]) -> Vec<String> {
+    const SYNTAX: [(&str, &[&str]); 5] = [
+        ("rs", &["//", "/*"]),
+        ("tla", &["\\*", "(*"]),
+        ("lean", &["--", "/-"]),
+        ("sql", &["--", "/*"]),
+        ("sh", &["# "]),
+    ];
+    added
+        .iter()
+        .flat_map(|source| {
+            let extension = source.path.rsplit('.').next().unwrap_or_default();
+            let openers = SYNTAX
+                .iter()
+                .find(|(e, _)| *e == extension)
+                .map_or(&[][..], |(_, o)| o);
+            source.text.lines().filter_map(move |line| {
+                let code = line.trim_start();
+                let found = openers
+                    .iter()
+                    .any(|open| code.starts_with(open) || code.contains(&format!(" {open} ")));
+                found.then(|| format!("{}: comment `{}`", source.path, code.trim_end()))
+            })
+        })
+        .collect()
+}
+
 /// Lints may be switched off in the core only for arithmetic that a prover covers:
 /// one `clippy::arithmetic_side_effects` in lib.rs, on `mod guards`.
 pub fn silenced_lints(core: &[Source]) -> Vec<String> {
@@ -305,6 +333,16 @@ mod tests {
             core_dependencies("[build-dependencies]\ncc = \"1\"").len(),
             2
         );
+    }
+
+    #[test]
+    fn comments_are_found_but_urls_are_not() {
+        let count = |path: &str, text: &str| comments(&source(path, text)).len();
+        assert_eq!(count("a.rs", "/// doc\nlet x = 1; // why\nlet y = 2;"), 2);
+        assert_eq!(count("a.rs", "let url = \"https://example.com\";"), 0);
+        assert_eq!(count("A.tla", "Init == x = 0 \\* start\n(* block *)"), 2);
+        assert_eq!(count("Model.lean", "-- note\nsafety [a] x = y"), 1);
+        assert_eq!(count("w.tsv", "# header"), 0);
     }
 
     #[test]

@@ -1,14 +1,70 @@
 # cranky-software-factory
 
-Takes one slice of work and drives it to verified Rust, on local GPUs, through
-[Fabro](https://github.com/fabro-sh/fabro).
+A [Fabro](https://docs.fabro.sh) pipeline that takes one slice of work to verified
+Rust, using coding agents on local GPUs. Agents write and review. Only the gates
+decide whether a slice is done.
 
-**Status: under construction.** The deterministic kit works. The gates and the
-Fabro workflow are being built.
+**Status: under construction.** The gates run. No slice has yet gone end to end
+through Fabro.
 
-The verifiers are TLA+, Veil (Lean 4), Verus, Flux and Kani.
+```mermaid
+flowchart LR
+  A[slice.md] --> B[TLA+ and Veil model]
+  B --> C{spec gates}
+  C -- rejected --> B
+  C --> D{spec review}
+  D -- not satisfied --> B
+  D --> E[freeze spec]
+  E --> F[pure Rust core and proofs]
+  F --> G{all gates}
+  G -- rejected --> F
+  G --> H{red team and judge}
+  H -- rejected --> F
+  H --> I{certify}
+  I -- rejected --> F
+  I --> J[done]
+```
 
-| Path | What it is |
-| --- | --- |
-| `crates/csf-kit` | Write-ahead log, at-most-once sessions, deterministic simulator, real server and end-to-end twin. A slice supplies one pure `Machine`. |
-| `crates/csf` | The gate runner (in progress). |
+## What each gate proves
+
+Run `csf list` for the current list.
+
+| Gate | What must hold |
+|---|---|
+| `trace` | Every requirement in `slice.md` reaches a model and a Rust check |
+| `shortcuts`, `pure` | Nothing is assumed, admitted, trusted or ignored, and the core has no I/O |
+| `lint`, `test`, `mutants` | Clean code, passing tests, and tests that notice every mutation |
+| `tla` | TLC finds no error and takes every action |
+| `veil` | The invariants hold for unbounded state, checked by Lean's kernel |
+| `conform` | Compiled Rust gives the model's answer on every transition TLC reaches |
+| `verus`, `flux`, `kani` | The Rust meets its contracts for all inputs |
+| `dst` | A deterministic simulator injects faults, and catches three planted bugs |
+| `twin` | A real TCP server matches its twin while being killed with SIGKILL |
+| `fuzz` | Coverage-guided fuzzing finds no crash |
+| `locked` | The specification is the one that was approved |
+
+A missing tool, empty output or a zero count is a failure, never a skip.
+
+The link between the Veil model and the TLA+ model is checked by review, not by a
+tool. The link between TLA+ and Rust is checked only within TLC's bounds.
+
+## Layout
+
+- `crates/csf`: the gate runner
+- `crates/csf-kit`: write-ahead log, retries, simulator, server and twin for a slice
+- `reference/holds`: a worked example, credit holds with eight requirements
+- `.fabro/workflows`: the pipeline
+
+## Try the gates
+
+```sh
+cargo install --path crates/csf
+cd reference/holds
+csf verify holds
+```
+
+You need TLC, Verus, Flux, Kani, `cargo-mutants`, `cargo-fuzz` and a
+[Veil](https://github.com/verse-lab/veil) checkout in `~/.local/share/veil` or
+`VEIL_HOME`. Logs go to `.csf/logs/`.
+
+`csf repo verify ID` applies the same idea to a change in an existing repository.

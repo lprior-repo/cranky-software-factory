@@ -41,7 +41,7 @@ pub const SPEC: [Gate<Change>; 2] = [
     },
 ];
 
-pub const GATES: [Gate<Change>; 11] = [
+pub const GATES: [Gate<Change>; 12] = [
     Gate {
         name: "scope",
         proves: "the change stays in product code and keeps every proof",
@@ -51,6 +51,11 @@ pub const GATES: [Gate<Change>; 11] = [
         name: "shortcuts",
         proves: "no added proof is assumed, admitted, trusted or ignored",
         run: shortcuts,
+    },
+    Gate {
+        name: "comments",
+        proves: "no code comment is added, the repository's house rule",
+        run: comments,
     },
     Gate {
         name: "lint",
@@ -129,7 +134,9 @@ impl Change {
             .trim()
             .to_owned();
         let base = change.base.clone();
-        let untracked = change.lines(&["ls-files", "--others", "--exclude-standard"])?;
+        // Our own logs are not part of the change, even where .gitignore misses them.
+        let mut untracked = change.lines(&["ls-files", "--others", "--exclude-standard"])?;
+        untracked.retain(|path| !path.starts_with(".csf/"));
         change.removed = change.lines(&[
             "diff",
             "--name-only",
@@ -304,6 +311,11 @@ fn scope(c: &Change) -> Verdict {
 
 fn shortcuts(c: &Change) -> Verdict {
     none(rules::shortcuts(&c.added), "no shortcut added")
+}
+
+/// The user's standing rule for AWS inventory v2: no comments in code.
+fn comments(c: &Change) -> Verdict {
+    none(rules::comments(&c.added), "no comment added")
 }
 
 fn lint(c: &Change) -> Verdict {
