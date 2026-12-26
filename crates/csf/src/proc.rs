@@ -115,7 +115,9 @@ impl Tool<'_> {
 /// so a reader never sees a half-copied file, and a losing race leaves the
 /// winner's whole log in place.
 fn publish(from: &Path, to: &Path) {
-    let temp = to.with_extension(format!("{}.tmp", unique_run()));
+    // Both parts of the name matter: the run number separates gates inside one
+    // process, and the process id separates two `csf` processes on one worktree.
+    let temp = to.with_extension(format!("{}-{}.tmp", std::process::id(), unique_run()));
     if fs::copy(from, &temp).is_ok() {
         let _best_effort = fs::rename(&temp, to);
     }
