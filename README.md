@@ -113,5 +113,8 @@ the whole limit may have gone on waiting for a seat in the shared proof queue.
 A wrapper banner such as target-reaper's `Scratch evidence:` line is not output,
 so a queued tool is still reported as having printed nothing; the 30s heartbeat
 says the same while the run is still going.
+A Verus file that does not compile prints rustc errors and no results, so the
+verdict names the first error, its place, and how many there were; an empty log
+says it printed nothing, which points at the run rather than at the proof.
 
 `csf repo verify ID` applies the same idea to a change in an existing repository.

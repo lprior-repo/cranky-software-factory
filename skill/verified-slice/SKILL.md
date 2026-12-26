@@ -81,6 +81,9 @@ limit may have gone on waiting for a seat in the shared proof queue. A wrapper
 banner such as target-reaper's `Scratch evidence:` line does not count as output,
 so a queued tool still counts as silent, and the 30s heartbeat says the same while
 it waits.
+A Verus file that does not compile never reports results, so the verdict names the
+first rustc error and its place; an empty log says it printed nothing, which points
+at the run rather than at the proof.
 These commands help:
 
 ```sh

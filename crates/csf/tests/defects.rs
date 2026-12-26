@@ -4,6 +4,10 @@
 //! is applied, and the gate must fail with the expected evidence. A compile error or a
 //! missing tool gives different evidence, so it does not count as a catch.
 //!
+//! One seeded defect is the exception: a spec file that does not compile. There the
+//! compile error is the evidence wanted, because a gate that says it printed no
+//! results leaves the reader to work out that the proof never ran.
+//!
 //! The proof gates are slow and share a machine-wide queue. Select them with
 //! `CSF_PROOF_DEFECTS=all`, or name some: `CSF_PROOF_DEFECTS=tla,verus`.
 
@@ -264,7 +268,7 @@ const RUNS: [Defect; 11] = [
     },
 ];
 
-const PROOFS_SEEDED: [Defect; 28] = [
+const PROOFS_SEEDED: [Defect; 29] = [
     Defect {
         gate: "veil",
         name: "conservation drops a term",
@@ -399,6 +403,15 @@ const PROOFS_SEEDED: [Defect; 28] = [
         to: "    if b < a {",
         verdict: "Verus errors",
         log: Some(("verus", "postcondition not satisfied")),
+    },
+    Defect {
+        gate: "verus",
+        name: "a proof file that does not compile",
+        file: CORE,
+        from: "total(r) == amount",
+        to: "totals(r) == amount",
+        verdict: "Verus did not compile: cannot find function `totals`",
+        log: Some(("verus", "cannot find function `totals`")),
     },
     Defect {
         gate: "kani",
