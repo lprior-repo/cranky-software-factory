@@ -10,6 +10,14 @@ use std::{
 
 const HEARTBEAT: Duration = Duration::from_secs(30);
 
+/// Names one run inside this process. Gates can run at the same time in one
+/// process as well as in separate ones, and the log name must be unique either way.
+static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn unique_run() -> u64 {
+    RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct Tool<'a> {
     pub logs: &'a Path,
     pub log: &'a str,
@@ -34,11 +42,15 @@ impl Tool<'_> {
     pub fn run(&self, argv: &[&str], input: Option<&Path>) -> Result<Output, String> {
         let name = argv.first().copied().unwrap_or_default();
         fs::create_dir_all(self.logs).map_err(|e| e.to_string())?;
-        // A process id keeps two gates launched together from clobbering each
-        // other's evidence: `git` is one name, and its log held both failures.
-        let log = self
-            .logs
-            .join(format!("{}.{}.log", self.log, std::process::id()));
+        // A process id and a run number keep two gates launched together from
+        // clobbering each other's evidence: `git` is one name, and its log held
+        // both failures.
+        let log = self.logs.join(format!(
+            "{}.{}-{}.log",
+            self.log,
+            std::process::id(),
+            unique_run()
+        ));
         let file = File::options()
             .create(true)
             .truncate(true)
@@ -280,6 +292,59 @@ mod tests {
         assert!(err.contains("tla.log"), "the log is unnamed: {err}");
         let kept = fs::read_to_string(scratch.join("tla.log")).map_err(|e| e.to_string())?;
         assert!(kept.contains("partial"), "the partial log was lost");
+        let _ = fs::remove_dir_all(&scratch);
+        Ok(())
+    }
+
+    /// Two gates can run the same tool name at once. Each failure must keep its
+    /// own log, and neither may truncate the other.
+    #[test]
+    fn simultaneous_runs_keep_their_own_evidence() -> Result<(), String> {
+        let scratch = std::env::temp_dir().join(format!("csf-race-{}-logs", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let cwd = std::env::temp_dir();
+        let first = std::thread::scope(|scope| {
+            let slow = scope.spawn(|| {
+                Tool {
+                    logs: &scratch,
+                    log: "git",
+                    cwd: &cwd,
+                    limit: Duration::from_secs(300),
+                    no_optional_locks: false,
+                }
+                .run(&["sh", "-c", "echo slow-evidence; sleep 1; exit 1"], None)
+            });
+            let fast = Tool {
+                logs: &scratch,
+                log: "git",
+                cwd: &cwd,
+                limit: Duration::from_secs(300),
+                no_optional_locks: false,
+            }
+            .run(&["sh", "-c", "echo fast-evidence; exit 1"], None);
+            (slow.join(), fast)
+        });
+        let (slow, fast) = first;
+        let slow = slow.map_err(|e| format!("{e:?}"))??;
+        let fast = fast?;
+        assert!(
+            slow.log != fast.log,
+            "two runs shared one log: {}",
+            slow.log.display()
+        );
+        assert!(
+            slow.text.contains("slow-evidence"),
+            "the slow run lost its evidence"
+        );
+        assert!(
+            fast.text.contains("fast-evidence"),
+            "the fast run lost its evidence"
+        );
+        let kept = fs::read_to_string(&slow.log).map_err(|e| e.to_string())?;
+        assert!(
+            kept.contains("slow-evidence"),
+            "the slow run's file was overwritten: {kept}"
+        );
         let _ = fs::remove_dir_all(&scratch);
         Ok(())
     }
