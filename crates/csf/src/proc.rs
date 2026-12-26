@@ -94,7 +94,7 @@ impl Tool<'_> {
         // never truncates a run in flight. A failure keeps its own file, because
         // that is the one the verdict names; a pass leaves only the stable copy.
         let stable = self.logs.join(format!("{}.log", self.log));
-        let _best_effort = fs::copy(&log, &stable);
+        publish(&log, &stable);
         if ok {
             let _best_effort = fs::remove_file(&log);
         }
@@ -109,6 +109,17 @@ impl Tool<'_> {
             _ => Ok(Output { ok, text, log }),
         }
     }
+}
+
+/// Put one finished log at the stable name readers follow. A rename is atomic,
+/// so a reader never sees a half-copied file, and a losing race leaves the
+/// winner's whole log in place.
+fn publish(from: &Path, to: &Path) {
+    let temp = to.with_extension(format!("{}.tmp", unique_run()));
+    if fs::copy(from, &temp).is_ok() {
+        let _best_effort = fs::rename(&temp, to);
+    }
+    let _best_effort = fs::remove_file(&temp);
 }
 
 fn read(mut file: File) -> Result<String, String> {
