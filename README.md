@@ -107,7 +107,8 @@ csf verify holds
 You need TLC, Verus, Flux, Kani, `cargo-mutants`, `cargo-fuzz` and a
 [Veil](https://github.com/verse-lab/veil) checkout in `~/.local/share/veil` or
 `VEIL_HOME`. Logs go to `.csf/logs/`, one file per tool, and a failure also keeps a
-per-process copy `TOOL.<pid>.log` so two gates running the same tool at once keep
-their own evidence.
+per-process copy `TOOL.<pid>-<run>.log` so two gates running the same tool at once
+keep their own evidence. A proof tool that times out with no output says so, because
+the whole limit may have gone on waiting for a seat in the shared proof queue.
 
 `csf repo verify ID` applies the same idea to a change in an existing repository.
