@@ -100,11 +100,24 @@ impl Tool<'_> {
         }
         match status.code() {
             // The log still holds the partial output, so name it.
-            Some(124 | 137) => Err(format!(
-                "`{name}` hit its {}s limit, see {}",
-                self.limit.as_secs(),
-                stable.display()
-            )),
+            Some(124 | 137) => {
+                let seconds = self.limit.as_secs();
+                Err(match text.trim().is_empty() {
+                    // Proof tools queue for a machine-wide seat, and a busy
+                    // machine can spend the whole limit before the seat
+                    // arrives. Saying so keeps that apart from a proof that
+                    // ran and did not finish.
+                    true => format!(
+                        "`{name}` printed nothing in {seconds}s, so it may have \
+                         waited the whole limit for a proof-queue seat, see {}",
+                        stable.display()
+                    ),
+                    false => format!(
+                        "`{name}` hit its {seconds}s limit, see {}",
+                        stable.display()
+                    ),
+                })
+            }
             Some(126 | 127) => Err(format!("`{name}` is not installed")),
             _ => Ok(Output { ok, text, log }),
         }
@@ -305,6 +318,31 @@ mod tests {
         assert!(err.contains("tla.log"), "the log is unnamed: {err}");
         let kept = fs::read_to_string(scratch.join("tla.log")).map_err(|e| e.to_string())?;
         assert!(kept.contains("partial"), "the partial log was lost");
+        let _ = fs::remove_dir_all(&scratch);
+        Ok(())
+    }
+
+    /// A run that printed nothing spent its whole limit before it started.
+    #[test]
+    fn a_silent_timeout_names_the_proof_queue() -> Result<(), String> {
+        let scratch = std::env::temp_dir().join(format!("csf-silent-{}-logs", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let cwd = std::env::temp_dir();
+        let err = Tool {
+            logs: &scratch,
+            log: "verus",
+            cwd: &cwd,
+            limit: Duration::from_secs(1),
+            no_optional_locks: false,
+        }
+        .run(&["sleep", "30"], None)
+        .err()
+        .ok_or("a silent run past its limit was accepted")?;
+        // verus3 and kani3 both died this way: the whole limit went on
+        // waiting for a seat, so the verdict must not read like a failed proof.
+        assert!(err.contains("printed nothing in 1s"), "{err}");
+        assert!(err.contains("proof-queue seat"), "{err}");
+        assert!(err.contains("verus.log"), "{err}");
         let _ = fs::remove_dir_all(&scratch);
         Ok(())
     }
