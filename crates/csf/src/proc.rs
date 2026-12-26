@@ -87,7 +87,12 @@ impl Tool<'_> {
             let _best_effort = fs::remove_file(&log);
         }
         match status.code() {
-            Some(124 | 137) => Err(format!("`{name}` hit its {}s limit", self.limit.as_secs())),
+            // The log still holds the partial output, so name it.
+            Some(124 | 137) => Err(format!(
+                "`{name}` hit its {}s limit, see {}",
+                self.limit.as_secs(),
+                stable.display()
+            )),
             Some(126 | 127) => Err(format!("`{name}` is not installed")),
             _ => Ok(Output { ok, text, log }),
         }
@@ -251,6 +256,30 @@ mod tests {
         );
         let kept = fs::read_to_string(&stable).map_err(|e| e.to_string())?;
         assert!(kept.contains("broken"), "the stable log lacks the failure");
+        let _ = fs::remove_dir_all(&scratch);
+        Ok(())
+    }
+
+    /// A killed run still holds partial output, so the error must name it.
+    #[test]
+    fn a_timeout_names_its_log() -> Result<(), String> {
+        let scratch = std::env::temp_dir().join(format!("csf-timeout-{}-logs", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let cwd = std::env::temp_dir();
+        let err = Tool {
+            logs: &scratch,
+            log: "tla",
+            cwd: &cwd,
+            limit: Duration::from_secs(1),
+            no_optional_locks: false,
+        }
+        .run(&["sh", "-c", "echo partial; sleep 30"], None)
+        .err()
+        .ok_or("a run past its limit was accepted")?;
+        assert!(err.contains("1s limit"), "the limit is unnamed: {err}");
+        assert!(err.contains("tla.log"), "the log is unnamed: {err}");
+        let kept = fs::read_to_string(scratch.join("tla.log")).map_err(|e| e.to_string())?;
+        assert!(kept.contains("partial"), "the partial log was lost");
         let _ = fs::remove_dir_all(&scratch);
         Ok(())
     }
