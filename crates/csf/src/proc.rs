@@ -75,22 +75,21 @@ impl Tool<'_> {
             }
             std::thread::sleep(Duration::from_millis(50));
         };
+        let ok = status.success();
+        let text = read(file)?;
+        // Mirror the finished log to the stable name readers expect. The pid
+        // file stays authoritative, so a concurrent gate with the same log name
+        // never truncates a run in flight. A failure keeps its own file, because
+        // that is the one the verdict names; a pass leaves only the stable copy.
+        let stable = self.logs.join(format!("{}.log", self.log));
+        let _best_effort = fs::copy(&log, &stable);
+        if ok {
+            let _best_effort = fs::remove_file(&log);
+        }
         match status.code() {
             Some(124 | 137) => Err(format!("`{name}` hit its {}s limit", self.limit.as_secs())),
             Some(126 | 127) => Err(format!("`{name}` is not installed")),
-            _ => {
-                let text = read(file)?;
-                // Mirror the finished log to the stable name readers expect.
-                // The pid file above stays authoritative, so a concurrent gate
-                // with the same log name never truncates a run in flight.
-                let stable = self.logs.join(format!("{}.log", self.log));
-                let _best_effort = fs::copy(&log, &stable);
-                Ok(Output {
-                    ok: status.success(),
-                    text,
-                    log,
-                })
-            }
+            _ => Ok(Output { ok, text, log }),
         }
     }
 }
@@ -208,6 +207,51 @@ mod tests {
             "the log is not process-unique: {}",
             out.log.display()
         );
+        Ok(())
+    }
+
+    /// A reader follows `NAME.log`. A pass must leave that copy and no pid file;
+    /// a failure must keep its own file, because the verdict names it.
+    #[test]
+    fn a_pass_leaves_only_the_stable_log() -> Result<(), String> {
+        let scratch = std::env::temp_dir().join(format!("csf-mirror-{}-logs", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let cwd = std::env::temp_dir();
+        // Two runs share the log name `git`, as simultaneous gates would.
+        let passing = Tool {
+            logs: &scratch,
+            log: "git",
+            cwd: &cwd,
+            limit: Duration::from_secs(300),
+            no_optional_locks: false,
+        }
+        .run(&["sh", "-c", "echo passed"], None)?;
+        let stable = scratch.join("git.log");
+        let kept = fs::read_to_string(&stable).map_err(|e| e.to_string())?;
+        assert!(passing.ok, "the passing run failed: {}", passing.text);
+        assert!(kept.contains("passed"), "the stable log lacks the pass");
+        assert!(
+            !passing.log.exists(),
+            "a pass left a pid log behind: {}",
+            passing.log.display()
+        );
+        let failing = Tool {
+            logs: &scratch,
+            log: "git",
+            cwd: &cwd,
+            limit: Duration::from_secs(300),
+            no_optional_locks: false,
+        }
+        .run(&["sh", "-c", "echo broken; exit 1"], None)?;
+        assert!(!failing.ok, "the failing run was accepted");
+        assert!(
+            failing.log.exists(),
+            "a failure lost the log the verdict names: {}",
+            failing.log.display()
+        );
+        let kept = fs::read_to_string(&stable).map_err(|e| e.to_string())?;
+        assert!(kept.contains("broken"), "the stable log lacks the failure");
+        let _ = fs::remove_dir_all(&scratch);
         Ok(())
     }
 
