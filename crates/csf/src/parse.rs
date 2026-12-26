@@ -76,16 +76,38 @@ fn tlc_actions(text: &str) -> Vec<(String, u64)> {
 
 /// Verus prints `verification results:: N verified, M errors`.
 pub fn verus(text: &str) -> Verdict {
-    let results = text
-        .split_once("verification results::")
-        .ok_or("Verus printed no results")?
-        .1;
+    let Some((_, results)) = text.split_once("verification results::") else {
+        // A source that does not compile prints rustc errors and no results,
+        // and naming one turns "no results" into something to act on.
+        return match compile_errors(text) {
+            Some(why) => Err(why),
+            None => Err("Verus printed no results".to_owned()),
+        };
+    };
     let errors = number_before(results, " errors").ok_or("Verus printed no error count")?;
     if errors > 0 {
         return Err(format!("{errors} Verus errors"));
     }
     positive(number_before(results, " verified"), "verified functions")
         .map(|n| format!("{n} functions verified"))
+}
+
+/// The first rustc error in a log, with how many there were. Verus runs the
+/// compiler first, so a proof file that does not build never reports results.
+fn compile_errors(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("error: "))
+        // rustc closes with a count of what it already printed, which is not
+        // another error.
+        .filter(|line| !line.starts_with("error: aborting due to"))
+        .collect();
+    let first = lines.first()?;
+    let rest = first.trim_start_matches("error: ").trim();
+    match lines.len() {
+        1 => Some(format!("Verus did not compile: {rest}")),
+        n => Some(format!("Verus did not compile, {n} errors, first: {rest}")),
+    }
 }
 
 /// Every harness must have run and reached a cover of its own. One without a cover
@@ -556,6 +578,39 @@ mod tests {
         assert!(verus("verification results:: 0 verified, 0 errors").is_err());
         assert!(verus("verification results:: 9 verified, 1 errors").is_err());
         assert!(verus("").is_err());
+    }
+
+    /// A proof file that does not compile prints rustc errors and no results.
+    /// The verdict must name the error, not just say the results are missing.
+    #[test]
+    fn a_verus_compile_error_is_named() -> Result<(), String> {
+        let broken = "error: #[verus_verify] attributes should be applied before #[verus_spec].
+   --> specs/verus/../../crates/survivor/src/s20.rs:137:5
+    |
+137 |     #[cfg_attr(inventory_verus, verus_spec(result => ensures result == 1))]
+    |     ^^^
+
+error: #[verus_verify] attributes should be applied before #[verus_spec].
+   --> crates/survivor/src/s20.rs:147:5
+
+error: aborting due to 2 previous errors
+";
+        let why = verus(broken)
+            .err()
+            .ok_or("a source that does not compile was accepted")?;
+        assert!(why.contains("Verus did not compile"), "{why}");
+        // Two real errors: the closing count must not be counted as one.
+        assert!(why.contains("2 errors"), "{why}");
+        assert!(
+            why.contains("#[verus_verify] attributes should be applied"),
+            "{why}"
+        );
+        // A log with neither results nor errors stays unspecific.
+        assert_eq!(
+            verus("Verifying specs/verus/proof.rs\n").err().as_deref(),
+            Some("Verus printed no results")
+        );
+        Ok(())
     }
 
     #[test]
