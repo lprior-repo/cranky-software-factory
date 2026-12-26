@@ -560,41 +560,81 @@ fn prepare_base(c: &Change, dir: &Path) -> Result<(), String> {
     if dir.join(".ready").is_file() {
         return Ok(());
     }
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
     let claim = dir.with_extension("base.claim");
-    let mut attempt = 0;
+    // A builder that died leaves a half-made tree, and `worktree add` refuses
+    // a path that exists. Clearing it is only safe once no live builder owns
+    // the claim, so the counter guards the one case with no claim at all:
+    // a builder that released its claim without marking the tree ready.
+    let mut abandoned = 0;
     loop {
-        match fs::File::options()
-            .write(true)
-            .create_new(true)
-            .open(&claim)
-        {
-            Ok(mut file) => {
-                use std::io::Write as _;
-                let _ = writeln!(file, "{}", std::process::id());
-                return build_base(c, dir, &claim);
+        // Claim by renaming a directory that already holds our pid, so a
+        // waiter never sees a claim without one and mistakes a builder that
+        // is starting for one that died. A plain file would be stolen empty.
+        if claim_once(&claim)? {
+            // A builder can finish while we wait for the claim, so the tree may
+            // be ready already. Building again would fail, because `worktree
+            // add` refuses a path that exists.
+            if dir.join(".ready").is_file() {
+                let _ = fs::remove_dir_all(&claim);
+                return Ok(());
             }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.to_string()),
+            return build_base(c, dir, &claim);
         }
-        if attempt > 0 && dir.join(".ready").is_file() {
+        // The builder may have finished between our failed claim and here.
+        if dir.join(".ready").is_file() {
             return Ok(());
         }
-        attempt += 1;
-        // The claim is a pid, and a stale claim from a dead process must not
-        // block a later gate forever. Fall through and steal it.
-        if !claim_is_live(&claim) {
-            let _ = fs::remove_file(&claim);
+        if !claim.exists() {
+            // Its builder released the claim without marking the tree ready,
+            // so that attempt failed. Look again, and clear the wreckage only
+            // after a few looks, so a builder releasing on success is not
+            // mistaken for one that failed.
+            abandoned += 1;
+            if abandoned > 3 {
+                let _ = fs::remove_dir_all(dir);
+                abandoned = 0;
+            }
+            continue;
+        }
+        // A claim whose builder died must not block a later gate forever:
+        // steal it, once the pid is readable and gone.
+        if !claim_is_live(&claim.join("pid")) {
+            let _ = fs::remove_dir_all(&claim);
+            let _ = fs::remove_dir_all(dir);
             continue;
         }
         std::thread::sleep(Duration::from_secs(2));
     }
 }
 
+/// True when this process took the claim. `create_dir` is atomic and fails
+/// when the claim is there, so exactly one builder wins. The pid is written
+/// straight after; a claim without one is treated as live, never stolen,
+/// because the only window is the microseconds before that write.
+fn claim_once(claim: &Path) -> Result<bool, String> {
+    match fs::create_dir(claim) {
+        Ok(()) => {
+            fs::write(claim.join("pid"), std::process::id().to_string())
+                .map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn claim_is_live(claim: &Path) -> bool {
-    fs::read_to_string(claim)
-        .ok()
-        .and_then(|text| text.trim().parse::<i32>().ok())
-        .is_some_and(|pid| {
+    match fs::read_to_string(claim) {
+        // A claim that has no pid yet belongs to a builder that just won it.
+        Err(e) if e.kind() == ErrorKind::NotFound => true,
+        Err(_) => true,
+        // A pid file being written can be read back empty or partial, so an
+        // unparsable pid is a builder starting, not one that died. Only a
+        // pid that parses and no longer runs makes the claim stale.
+        Ok(text) => text.trim().parse::<i32>().ok().is_none_or(|pid| {
             pid > 0
                 && std::process::Command::new("kill")
                     .arg("-0")
@@ -603,7 +643,8 @@ fn claim_is_live(claim: &Path) -> bool {
                     .stderr(std::process::Stdio::null())
                     .status()
                     .is_ok_and(|status| status.success())
-        })
+        }),
+    }
 }
 
 fn build_base(c: &Change, dir: &Path, claim: &Path) -> Result<(), String> {
@@ -623,7 +664,7 @@ fn build_base(c: &Change, dir: &Path, claim: &Path) -> Result<(), String> {
         }
         fs::write(dir.join(".ready"), c.base.as_bytes()).map_err(|e| e.to_string())
     })();
-    let _ = fs::remove_file(claim);
+    let _ = fs::remove_dir_all(claim);
     result
 }
 
@@ -1289,18 +1330,96 @@ mod tests {
         let _ = fs::remove_dir_all(&scratch);
         fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
         let claim = scratch.with_extension("base.claim");
-        let mut live = fs::File::options()
-            .write(true)
-            .create_new(true)
-            .open(&claim)
+        fs::create_dir(&claim).map_err(|e| e.to_string())?;
+        let pid = claim.join("pid");
+        fs::write(&pid, std::process::id().to_string()).map_err(|e| e.to_string())?;
+        assert!(claim_is_live(&pid), "this process is live");
+        fs::write(&pid, "999999999").map_err(|e| e.to_string())?;
+        assert!(!claim_is_live(&pid), "no such process");
+        fs::write(&pid, "not a pid").map_err(|e| e.to_string())?;
+        // A pid file being written can be read back empty or partial, so an
+        // unparsable pid is a builder starting, not one that died. Stealing
+        // that claim would let two builders run at once.
+        assert!(claim_is_live(&pid), "a pid being written is live");
+        fs::write(&pid, "").map_err(|e| e.to_string())?;
+        assert!(claim_is_live(&pid), "an empty pid is live");
+        fs::remove_file(&pid).map_err(|e| e.to_string())?;
+        assert!(claim_is_live(&pid), "a claim being written is live");
+        let _ = fs::remove_dir_all(scratch.parent().unwrap_or(&scratch));
+        Ok(())
+    }
+
+    #[test]
+    fn two_gates_build_the_base_worktree_once() -> Result<(), String> {
+        let scratch = std::env::temp_dir()
+            .join(format!("csf-base-race-{}-", std::process::id()))
+            .join("main");
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+        let git = |args: &[&str]| -> Result<(), String> {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&scratch)
+                .args(args)
+                .output()
+                .map_err(|e| e.to_string())
+                .and_then(|out| {
+                    out.status
+                        .success()
+                        .then_some(())
+                        .ok_or_else(|| String::from_utf8_lossy(&out.stderr).into_owned())
+                })
+        };
+        git(&["init", "-q"])?;
+        fs::write(scratch.join("f.txt"), "base\n").map_err(|e| e.to_string())?;
+        git(&["add", "."])?;
+        git(&["commit", "-qm", "base"])?;
+        let base = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&scratch)
+            .args(["rev-parse", "HEAD"])
+            .output()
             .map_err(|e| e.to_string())?;
-        use std::io::Write as _;
-        writeln!(live, "{}", std::process::id()).map_err(|e| e.to_string())?;
-        assert!(claim_is_live(&claim), "this process is live");
-        fs::write(&claim, "999999999").map_err(|e| e.to_string())?;
-        assert!(!claim_is_live(&claim), "no such process");
-        fs::write(&claim, "not a pid").map_err(|e| e.to_string())?;
-        assert!(!claim_is_live(&claim), "a claim with no pid is stale");
+        let base = String::from_utf8_lossy(&base.stdout).trim().to_owned();
+        let c = Change {
+            id: "race".to_owned(),
+            root: scratch.clone(),
+            base,
+            files: Vec::new(),
+            removed: Vec::new(),
+            added: Vec::new(),
+        };
+        let dir = scratch.join(".csf/base");
+        let ready = dir.join(".ready");
+        let first = std::thread::scope(|s| {
+            let a = s.spawn(|| prepare_base(&c, &dir));
+            let b = s.spawn(|| prepare_base(&c, &dir));
+            let (a, b) = (a.join(), b.join());
+            (
+                a.unwrap_or_else(|_| Err("first gate panicked".to_owned())),
+                b.unwrap_or_else(|_| Err("second gate panicked".to_owned())),
+            )
+        });
+        let logs = scratch.join(".csf/logs/race");
+        let evidence = fs::read_dir(&logs)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| {
+                        let text = fs::read_to_string(entry.path()).unwrap_or_default();
+                        format!("{}: {text}", entry.path().display())
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        assert!(first.0.is_ok(), "{:?}\n{evidence}", first.0.err());
+        assert!(first.1.is_ok(), "{:?}\n{evidence}", first.1.err());
+        assert!(ready.is_file(), "the worktree was marked ready");
+        assert!(
+            !dir.with_extension("base.claim").exists(),
+            "the claim is released"
+        );
         let _ = fs::remove_dir_all(scratch.parent().unwrap_or(&scratch));
         Ok(())
     }
