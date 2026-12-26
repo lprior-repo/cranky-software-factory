@@ -82,7 +82,8 @@ impl Tool<'_> {
                 break status;
             }
             if started.elapsed() >= beat {
-                println!("  .. {name} still running after {}s", beat.as_secs());
+                let printed = fs::metadata(&log).map(|meta| meta.len()).unwrap_or(0);
+                println!("{}", beat_line(name, beat.as_secs(), printed == 0));
                 beat += HEARTBEAT;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -142,6 +143,19 @@ fn read(mut file: File) -> Result<String, String> {
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The periodic line for a run in progress. A tool that has printed nothing is
+/// usually queued for a machine-wide proof seat rather than working, and saying
+/// so stops a reader from taking the silence for a slow proof.
+fn beat_line(name: &str, seconds: u64, quiet: bool) -> String {
+    match quiet {
+        true => format!(
+            "  .. {name} still running after {seconds}s, with nothing printed yet, \
+             so it may be waiting for a proof-queue seat"
+        ),
+        false => format!("  .. {name} still running after {seconds}s"),
+    }
 }
 
 #[cfg(test)]
@@ -345,6 +359,16 @@ mod tests {
         assert!(err.contains("verus.log"), "{err}");
         let _ = fs::remove_dir_all(&scratch);
         Ok(())
+    }
+
+    #[test]
+    fn a_quiet_run_is_reported_as_possibly_queued() {
+        let quiet = super::beat_line("verus", 30, true);
+        assert!(quiet.contains("nothing printed yet"), "{quiet}");
+        assert!(quiet.contains("proof-queue seat"), "{quiet}");
+        // A run that is printing must not be described as waiting for a seat.
+        let busy = super::beat_line("kani", 60, false);
+        assert_eq!(busy, "  .. kani still running after 60s");
     }
 
     /// Two gates can run the same tool name at once. Each failure must keep its
