@@ -81,6 +81,9 @@ pub fn verus(text: &str) -> Verdict {
         // and naming one turns "no results" into something to act on.
         return match compile_errors(text) {
             Some(why) => Err(why),
+            // An empty log is a different problem from a log whose results are
+            // missing, and the reader can only tell if the verdict says which.
+            None if text.trim().is_empty() => Err("Verus printed nothing".to_owned()),
             None => Err("Verus printed no results".to_owned()),
         };
     };
@@ -658,6 +661,11 @@ error: could not compile `survivor` (lib) due to 1 previous error
         assert_eq!(
             verus("Verifying specs/verus/proof.rs\n").err().as_deref(),
             Some("Verus printed no results")
+        );
+        // A log with nothing in it says so: that points at the run, not the proof.
+        assert_eq!(
+            verus("  \n").err().as_deref(),
+            Some("Verus printed nothing")
         );
         Ok(())
     }
