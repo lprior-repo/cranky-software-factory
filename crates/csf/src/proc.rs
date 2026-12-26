@@ -15,6 +15,10 @@ pub struct Tool<'a> {
     pub log: &'a str,
     pub cwd: &'a Path,
     pub limit: Duration,
+    /// Read-only commands must not refresh the index, so concurrent gates
+    /// never wait on each other's optional locks. Git-only: the env var is
+    /// read by no other tool we run.
+    pub no_optional_locks: bool,
 }
 
 pub struct Output {
@@ -30,7 +34,11 @@ impl Tool<'_> {
     pub fn run(&self, argv: &[&str], input: Option<&Path>) -> Result<Output, String> {
         let name = argv.first().copied().unwrap_or_default();
         fs::create_dir_all(self.logs).map_err(|e| e.to_string())?;
-        let log = self.logs.join(format!("{}.log", self.log));
+        // A process id keeps two gates launched together from clobbering each
+        // other's evidence: `git` is one name, and its log held both failures.
+        let log = self
+            .logs
+            .join(format!("{}.{}.log", self.log, std::process::id()));
         let file = File::options()
             .create(true)
             .truncate(true)
@@ -40,14 +48,19 @@ impl Tool<'_> {
             .map_err(|e| e.to_string())?;
         let twin = file.try_clone().map_err(|e| e.to_string())?;
         let stdin = input.map_or(Ok(Stdio::null()), |path| File::open(path).map(Stdio::from));
-        let mut child = Command::new("setpriv")
+        let mut command = Command::new("setpriv");
+        command
             .args(["--pdeathsig", "TERM", "timeout", "--kill-after=10"])
             .arg(self.limit.as_secs().to_string())
             .args(argv)
             .current_dir(self.cwd)
             .stdin(stdin.map_err(|e| e.to_string())?)
             .stdout(file.try_clone().map_err(|e| e.to_string())?)
-            .stderr(twin)
+            .stderr(twin);
+        if self.no_optional_locks {
+            command.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        let mut child = command
             .spawn()
             .map_err(|e| format!("cannot start `setpriv` for `{name}`: {e}"))?;
         let started = Instant::now();
@@ -65,11 +78,19 @@ impl Tool<'_> {
         match status.code() {
             Some(124 | 137) => Err(format!("`{name}` hit its {}s limit", self.limit.as_secs())),
             Some(126 | 127) => Err(format!("`{name}` is not installed")),
-            _ => Ok(Output {
-                ok: status.success(),
-                text: read(file)?,
-                log,
-            }),
+            _ => {
+                let text = read(file)?;
+                // Mirror the finished log to the stable name readers expect.
+                // The pid file above stays authoritative, so a concurrent gate
+                // with the same log name never truncates a run in flight.
+                let stable = self.logs.join(format!("{}.log", self.log));
+                let _best_effort = fs::copy(&log, &stable);
+                Ok(Output {
+                    ok: status.success(),
+                    text,
+                    log,
+                })
+            }
         }
     }
 }
@@ -83,7 +104,112 @@ fn read(mut file: File) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::{process::Command, thread::sleep, time::Duration};
+    use super::Tool;
+    use std::{fs, path::PathBuf, process::Command, thread::sleep, time::Duration};
+
+    /// A fresh repo with a submodule whose index is dirty, so `git diff`
+    /// tries to take the submodule's optional `index.lock`.
+    fn repo_with_dirty_submodule() -> Result<(PathBuf, PathBuf), String> {
+        let scratch = std::env::temp_dir().join(format!("csf-proc-{}-", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let sub = scratch.join("sub");
+        let main = scratch.join("main");
+        let git = |cwd: &PathBuf, args: &[&str]| -> Result<(), String> {
+            Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(args)
+                .output()
+                .map_err(|e| e.to_string())
+                .and_then(|out| {
+                    out.status
+                        .success()
+                        .then_some(())
+                        .ok_or_else(|| String::from_utf8_lossy(&out.stderr).into_owned())
+                })
+        };
+        fs::create_dir_all(&sub).map_err(|e| e.to_string())?;
+        fs::write(sub.join("f.txt"), "base\n").map_err(|e| e.to_string())?;
+        git(&sub, &["init", "-q"])?;
+        git(&sub, &["add", "."])?;
+        git(&sub, &["commit", "-qm", "base"])?;
+        fs::create_dir_all(&main).map_err(|e| e.to_string())?;
+        git(&main, &["init", "-q"])?;
+        fs::write(main.join("f.txt"), "base\n").map_err(|e| e.to_string())?;
+        git(&main, &["add", "."])?;
+        git(&main, &["commit", "-qm", "base"])?;
+        git(
+            &main,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                &sub.to_string_lossy(),
+                "sub",
+            ],
+        )?;
+        git(&main, &["commit", "-qm", "submodule"])?;
+        let base = Command::new("git")
+            .arg("-C")
+            .arg(&main)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let base = String::from_utf8_lossy(&base.stdout).trim().to_owned();
+        fs::write(main.join("sub/x.txt"), "dirty\n").map_err(|e| e.to_string())?;
+        Ok((main, PathBuf::from(base)))
+    }
+
+    #[test]
+    fn diff_skips_the_optional_submodule_lock() -> Result<(), String> {
+        let (main, base) = repo_with_dirty_submodule()?;
+        let base = base.to_string_lossy().into_owned();
+        let lock = main.join(".git/modules/sub/index.lock");
+        let index = main.join(".git/modules/sub/index");
+        let index_before = fs::read(&index).map_err(|e| e.to_string())?;
+        fs::write(&lock, "").map_err(|e| e.to_string())?;
+        let logs = main.join("logs");
+        let out = Tool {
+            logs: &logs,
+            log: "git",
+            cwd: &main,
+            limit: Duration::from_secs(300),
+            no_optional_locks: true,
+        }
+        .run(
+            &[
+                "git",
+                "diff",
+                "--no-ext-diff",
+                "--no-renames",
+                "--unified=0",
+                &base,
+            ],
+            None,
+        )?;
+        // The refresh that takes the optional lock must not have run at all.
+        let index_after = fs::read(&index).map_err(|e| e.to_string())?;
+        assert_eq!(
+            index_after, index_before,
+            "the submodule index was refreshed despite no_optional_locks"
+        );
+        let _ = fs::remove_dir_all(&main);
+        assert!(
+            out.ok,
+            "diff with a held optional lock failed: {}",
+            out.text
+        );
+        assert!(
+            out.log
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("git.")),
+            "the log is not process-unique: {}",
+            out.log.display()
+        );
+        Ok(())
+    }
 
     /// The same chain as `run`, under a parent that gets killed.
     #[test]

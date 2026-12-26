@@ -179,14 +179,41 @@ impl Change {
             log,
             cwd,
             limit: Duration::from_secs(limit),
+            no_optional_locks: false,
         }
         .run(argv, None)
     }
 
+    /// Read-only git: skip the index refresh, so two gates launched together
+    /// never trip on each other's optional locks.
     fn git(&self, args: &[&str]) -> Result<String, String> {
+        self.git_read_only(args)
+    }
+
+    /// Mutating git: keep the locks it genuinely needs. Read-only calls use
+    /// `git`, which suppresses only the optional refresh locks.
+    fn git_mutating(&self, args: &[&str]) -> Result<String, String> {
         let argv: Vec<&str> = [&["git", "-c", "core.quotePath=false"], args].concat();
-        let out = self.exec("git", &self.root, 5 * MINUTE, &argv)?;
+        let out = self.exec_git(&argv, false)?;
         succeeded(&out, "git").map(|()| out.text)
+    }
+
+    fn git_read_only(&self, args: &[&str]) -> Result<String, String> {
+        let argv: Vec<&str> = [&["git", "-c", "core.quotePath=false"], args].concat();
+        let out = self.exec_git(&argv, true)?;
+        succeeded(&out, "git").map(|()| out.text)
+    }
+
+    fn exec_git(&self, argv: &[&str], no_optional_locks: bool) -> Result<Output, String> {
+        let logs = absolute(&self.root)? + "/.csf/logs/" + &self.id;
+        Tool {
+            logs: Path::new(&logs),
+            log: "git",
+            cwd: &self.root,
+            limit: Duration::from_secs(5 * MINUTE),
+            no_optional_locks,
+        }
+        .run(argv, None)
     }
 
     fn lines(&self, args: &[&str]) -> Result<Vec<String>, String> {
@@ -511,7 +538,7 @@ fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<
     let dir = PathBuf::from(absolute(&c.root)?).join(".csf/base");
     if !dir.is_dir() {
         let place = dir.to_string_lossy().into_owned();
-        c.git(&["worktree", "add", "--detach", &place, &c.base])?;
+        c.git_mutating(&["worktree", "add", "--detach", &place, &c.base])?;
         // Git does not carry generated inputs, and without them base tests fail for
         // the wrong reason, which would excuse a real new failure.
         for input in GENERATED.iter().filter(|input| c.root.join(input).is_dir()) {

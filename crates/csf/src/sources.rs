@@ -61,24 +61,35 @@ fn short(commit: &str) -> &str {
 
 fn place(root: &Path, source: &Source) -> Result<&'static str, String> {
     let dir = root.join(source.name);
-    let git = |cwd: &Path, args: &[&str]| -> Result<Output, String> {
+    // Read-only calls skip the index refresh, as in `Change::git`; the
+    // mutating ones (clone, checkout, fetch) keep the locks they need.
+    let git = |cwd: &Path, args: &[&str], no_optional_locks: bool| -> Result<Output, String> {
         let logs = root.join(".logs");
         let tool = Tool {
             logs: &logs,
             log: source.name,
             cwd,
             limit: Duration::from_secs(1_800),
+            no_optional_locks,
         };
         tool.run(&[&["git"], args].concat(), None)
     };
+    let read = |cwd: &Path, args: &[&str]| git(cwd, args, true);
+    let write = |cwd: &Path, args: &[&str]| git(cwd, args, false);
     let must = |args: &[&str]| {
-        let out = git(&dir, args)?;
+        let out = read(&dir, args)?;
+        out.ok
+            .then_some(out.text)
+            .ok_or_else(|| format!("git {} failed, see {}", args.join(" "), out.log.display()))
+    };
+    let must_write = |args: &[&str]| {
+        let out = write(&dir, args)?;
         out.ok
             .then_some(out.text)
             .ok_or_else(|| format!("git {} failed, see {}", args.join(" "), out.log.display()))
     };
     if !dir.exists() {
-        let out = git(
+        let out = write(
             root,
             &[
                 "clone",
@@ -92,7 +103,7 @@ fn place(root: &Path, source: &Source) -> Result<&'static str, String> {
         if !out.ok {
             return Err(format!("clone failed, see {}", out.log.display()));
         }
-        must(&["checkout", "--quiet", "--detach", source.commit])?;
+        must_write(&["checkout", "--quiet", "--detach", source.commit])?;
         return Ok("cloned");
     }
     if must(&["rev-parse", "HEAD"])?.trim() == source.commit {
@@ -107,8 +118,8 @@ fn place(root: &Path, source: &Source) -> Result<&'static str, String> {
     {
         return Err("has local commits, left alone".to_owned());
     }
-    must(&["fetch", "--quiet", source.url, source.commit])?;
-    must(&["checkout", "--quiet", "--detach", source.commit])?;
+    must_write(&["fetch", "--quiet", source.url, source.commit])?;
+    must_write(&["checkout", "--quiet", "--detach", source.commit])?;
     Ok("updated")
 }
 

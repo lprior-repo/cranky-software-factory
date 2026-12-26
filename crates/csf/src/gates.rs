@@ -139,6 +139,7 @@ impl Slice {
             log,
             cwd,
             limit: Duration::from_secs(limit),
+            no_optional_locks: false,
         }
     }
 
