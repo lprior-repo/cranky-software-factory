@@ -92,21 +92,53 @@ pub fn verus(text: &str) -> Verdict {
         .map(|n| format!("{n} functions verified"))
 }
 
-/// The first rustc error in a log, with how many there were. Verus runs the
-/// compiler first, so a proof file that does not build never reports results.
+/// The message of a rustc error line, in either form it prints: `error: no
+/// method` or `error[E0599]: no method`. A warning is not an error.
+fn error_message(line: &str) -> Option<&str> {
+    let (head, message) = line.split_once(':')?;
+    let named = head == "error" || head.starts_with("error[");
+    named.then(|| message.trim())
+}
+
+/// rustc ends by counting the errors it already printed, and cargo repeats the
+/// count. Neither is another error.
+fn closing_error(line: &str) -> bool {
+    line.starts_with("error: aborting due to") || line.starts_with("error: could not compile")
+}
+
+/// The first rustc error in a log, where it is, and how many there were. Verus
+/// runs the compiler first, so a proof file that does not build never reports
+/// results.
 fn compile_errors(text: &str) -> Option<String> {
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|line| line.starts_with("error: "))
-        // rustc closes with a count of what it already printed, which is not
-        // another error.
-        .filter(|line| !line.starts_with("error: aborting due to"))
-        .collect();
-    let first = lines.first()?;
-    let rest = first.trim_start_matches("error: ").trim();
-    match lines.len() {
-        1 => Some(format!("Verus did not compile: {rest}")),
-        n => Some(format!("Verus did not compile, {n} errors, first: {rest}")),
+    let mut count = 0_usize;
+    let mut first: Option<&str> = None;
+    let mut place: Option<&str> = None;
+    for line in text.lines().map(str::trim_start) {
+        if let Some(message) = error_message(line) {
+            if closing_error(line) {
+                continue;
+            }
+            count = count.saturating_add(1);
+            if first.is_none() {
+                first = Some(message);
+            }
+            continue;
+        }
+        // rustc points at the place under the error it belongs to.
+        if count == 1 && place.is_none() {
+            if let Some(found) = line.strip_prefix("--> ") {
+                place = Some(found.trim());
+            }
+        }
+    }
+    let first = first?;
+    let named = match place {
+        Some(at) => format!("{first} at {at}"),
+        None => first.to_owned(),
+    };
+    match count {
+        1 => Some(format!("Verus did not compile: {named}")),
+        n => Some(format!("Verus did not compile, {n} errors, first: {named}")),
     }
 }
 
@@ -604,6 +636,23 @@ error: aborting due to 2 previous errors
         assert!(
             why.contains("#[verus_verify] attributes should be applied"),
             "{why}"
+        );
+        // rustc prints the place under the error, and a reader needs it.
+        assert!(
+            why.contains("at specs/verus/../../crates/survivor/src/s20.rs:137:5"),
+            "{why}"
+        );
+        // rustc also names the error code, and cargo repeats the count.
+        let coded = "error[E0599]: no method named `step` found for struct `S`
+  --> crates/survivor/src/s20.rs:12:9
+error: could not compile `survivor` (lib) due to 1 previous error
+";
+        assert_eq!(
+            compile_errors(coded).as_deref(),
+            Some(
+                "Verus did not compile: no method named `step` found for struct `S` \
+                 at crates/survivor/src/s20.rs:12:9"
+            )
         );
         // A log with neither results nor errors stays unspecific.
         assert_eq!(
