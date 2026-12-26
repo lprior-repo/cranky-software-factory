@@ -110,5 +110,8 @@ You need TLC, Verus, Flux, Kani, `cargo-mutants`, `cargo-fuzz` and a
 per-process copy `TOOL.<pid>-<run>.log` so two gates running the same tool at once
 keep their own evidence. A proof tool that times out with no output says so, because
 the whole limit may have gone on waiting for a seat in the shared proof queue.
+A wrapper banner such as target-reaper's `Scratch evidence:` line is not output,
+so a queued tool is still reported as having printed nothing; the 30s heartbeat
+says the same while the run is still going.
 
 `csf repo verify ID` applies the same idea to a change in an existing repository.

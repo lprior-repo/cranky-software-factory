@@ -77,7 +77,10 @@ Full tool output is in `.csf/logs/NAME/`, one file per tool. Read the log before
 change anything. A failure also keeps a per-process copy, `TOOL.<pid>-<run>.log`,
 because two gates can run the same tool at once; the verdict names the exact file to
 read. A proof tool that runs out of time without printing anything says so: the whole
-limit may have gone on waiting for a seat in the shared proof queue.
+limit may have gone on waiting for a seat in the shared proof queue. A wrapper
+banner such as target-reaper's `Scratch evidence:` line does not count as output,
+so a queued tool still counts as silent, and the 30s heartbeat says the same while
+it waits.
 These commands help:
 
 ```sh

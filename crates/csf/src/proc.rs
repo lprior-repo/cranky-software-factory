@@ -82,8 +82,11 @@ impl Tool<'_> {
                 break status;
             }
             if started.elapsed() >= beat {
-                let printed = fs::metadata(&log).map(|meta| meta.len()).unwrap_or(0);
-                println!("{}", beat_line(name, beat.as_secs(), printed == 0));
+                let quiet = match fs::read(&log) {
+                    Ok(bytes) => silent(&String::from_utf8_lossy(&bytes)),
+                    Err(_) => true,
+                };
+                println!("{}", beat_line(name, beat.as_secs(), quiet));
                 beat += HEARTBEAT;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -103,7 +106,7 @@ impl Tool<'_> {
             // The log still holds the partial output, so name it.
             Some(124 | 137) => {
                 let seconds = self.limit.as_secs();
-                Err(match text.trim().is_empty() {
+                Err(match silent(&text) {
                     // Proof tools queue for a machine-wide seat, and a busy
                     // machine can spend the whole limit before the seat
                     // arrives. Saying so keeps that apart from a proof that
@@ -143,6 +146,19 @@ fn read(mut file: File) -> Result<String, String> {
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Lines a wrapper prints before the tool says anything itself. target-reaper
+/// writes its scratch banner while it sets up, so a proof tool sitting in the
+/// queue has a log that is not empty but holds no output of its own.
+const WRAPPER: [&str; 1] = ["Scratch evidence:"];
+
+/// True when a log holds nothing but wrapper banners, which is a run that has
+/// not started working yet.
+fn silent(text: &str) -> bool {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .all(|line| WRAPPER.iter().any(|prefix| line.starts_with(prefix)))
 }
 
 /// The periodic line for a run in progress. A tool that has printed nothing is
@@ -357,6 +373,41 @@ mod tests {
         assert!(err.contains("printed nothing in 1s"), "{err}");
         assert!(err.contains("proof-queue seat"), "{err}");
         assert!(err.contains("verus.log"), "{err}");
+        let _ = fs::remove_dir_all(&scratch);
+        Ok(())
+    }
+
+    /// target-reaper prints a scratch banner before the tool starts, so a gate
+    /// queued for a seat has a log that is not empty. That is still silence.
+    #[test]
+    fn a_wrapper_banner_is_not_output() -> Result<(), String> {
+        assert!(super::silent(""));
+        assert!(super::silent("Scratch evidence: /tmp/run-abc\n"));
+        assert!(!super::silent(
+            "Scratch evidence: /tmp/run-abc\nVerifying 51 functions\n"
+        ));
+
+        let scratch = std::env::temp_dir().join(format!("csf-banner-{}-logs", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let cwd = std::env::temp_dir();
+        let err = Tool {
+            logs: &scratch,
+            log: "kani",
+            cwd: &cwd,
+            limit: Duration::from_secs(1),
+            no_optional_locks: false,
+        }
+        .run(
+            &[
+                "sh",
+                "-c",
+                "echo 'Scratch evidence: /tmp/run-abc'; sleep 30",
+            ],
+            None,
+        )
+        .err()
+        .ok_or("a run holding only a banner past its limit was accepted")?;
+        assert!(err.contains("printed nothing in 1s"), "{err}");
         let _ = fs::remove_dir_all(&scratch);
         Ok(())
     }
