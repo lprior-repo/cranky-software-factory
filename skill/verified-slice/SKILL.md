@@ -74,7 +74,9 @@ A slice is done only when the run succeeds, which means `csf certify NAME` passe
 Report anything else as not done, and name the gates that failed.
 
 Full tool output is in `.csf/logs/NAME/`, one file per tool. Read the log before you
-change anything. These commands help:
+change anything. A failure also keeps a per-process copy, `TOOL.<pid>.log`, because
+two gates can run the same tool at once; the verdict names the exact file to read.
+These commands help:
 
 ```sh
 csf list                 # every gate and what it proves
