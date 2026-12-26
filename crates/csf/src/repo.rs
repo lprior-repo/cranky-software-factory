@@ -15,6 +15,7 @@ use crate::{
 use std::{
     collections::BTreeSet,
     env, fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -536,7 +537,77 @@ const GENERATED: [&str; 2] = ["catalog", ".local/aws-models"];
 /// Tests that already fail without this change.
 fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<String>, String> {
     let dir = PathBuf::from(absolute(&c.root)?).join(".csf/base");
-    if !dir.is_dir() {
+    prepare_base(c, &dir)?;
+    let out = c.exec(&format!("test-base-{package}"), &dir, 90 * MINUTE, argv)?;
+    if passed_tests(&out.text) == 0 {
+        return Err(format!(
+            "the base commit could not be tested, see {}",
+            out.log.display()
+        ));
+    }
+    Ok(failed_tests(&out.text))
+}
+
+/// Create `.csf/base` once, even when two gates start it together.
+///
+/// Two `git worktree add` calls into the same path race on the new worktree's
+/// index lock, and the loser leaves a prunable `.git/worktrees/<name>1`
+/// entry behind. The claim file, created with `create_new`, is the one gate
+/// that builds the tree; the other waits for the `.ready` file, then reads
+/// the finished worktree. A dead claim is retried rather than waited on
+/// forever, so a gate killed mid-build does not block every later one.
+fn prepare_base(c: &Change, dir: &Path) -> Result<(), String> {
+    if dir.join(".ready").is_file() {
+        return Ok(());
+    }
+    let claim = dir.with_extension("base.claim");
+    let mut attempt = 0;
+    loop {
+        match fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&claim)
+        {
+            Ok(mut file) => {
+                use std::io::Write as _;
+                let _ = writeln!(file, "{}", std::process::id());
+                return build_base(c, dir, &claim);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if attempt > 0 && dir.join(".ready").is_file() {
+            return Ok(());
+        }
+        attempt += 1;
+        // The claim is a pid, and a stale claim from a dead process must not
+        // block a later gate forever. Fall through and steal it.
+        if !claim_is_live(&claim) {
+            let _ = fs::remove_file(&claim);
+            continue;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+fn claim_is_live(claim: &Path) -> bool {
+    fs::read_to_string(claim)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .is_some_and(|pid| {
+            pid > 0
+                && std::process::Command::new("kill")
+                    .arg("-0")
+                    .arg(pid.to_string())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+        })
+}
+
+fn build_base(c: &Change, dir: &Path, claim: &Path) -> Result<(), String> {
+    let result = (|| -> Result<(), String> {
         let place = dir.to_string_lossy().into_owned();
         c.git_mutating(&["worktree", "add", "--detach", &place, &c.base])?;
         // Git does not carry generated inputs, and without them base tests fail for
@@ -550,15 +621,10 @@ fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<
                 "copying base inputs",
             )?;
         }
-    }
-    let out = c.exec(&format!("test-base-{package}"), &dir, 90 * MINUTE, argv)?;
-    if passed_tests(&out.text) == 0 {
-        return Err(format!(
-            "the base commit could not be tested, see {}",
-            out.log.display()
-        ));
-    }
-    Ok(failed_tests(&out.text))
+        fs::write(dir.join(".ready"), c.base.as_bytes()).map_err(|e| e.to_string())
+    })();
+    let _ = fs::remove_file(claim);
+    result
 }
 
 /// The name an area modelling this item may have: the first directory below
@@ -1213,5 +1279,29 @@ mod tests {
         let c = change("aib16", &["specs/tla/assessment_aib16/Spec.tla"]);
         let err = c.veil_models().err().unwrap_or_default();
         assert!(err.contains("specs/veil/aib16/Model.lean"), "{err}");
+    }
+
+    #[test]
+    fn a_dead_claim_is_stolen_and_a_live_one_is_not() -> Result<(), String> {
+        let scratch = std::env::temp_dir()
+            .join(format!("csf-base-claim-{}-", std::process::id()))
+            .join("dir");
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+        let claim = scratch.with_extension("base.claim");
+        let mut live = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&claim)
+            .map_err(|e| e.to_string())?;
+        use std::io::Write as _;
+        writeln!(live, "{}", std::process::id()).map_err(|e| e.to_string())?;
+        assert!(claim_is_live(&claim), "this process is live");
+        fs::write(&claim, "999999999").map_err(|e| e.to_string())?;
+        assert!(!claim_is_live(&claim), "no such process");
+        fs::write(&claim, "not a pid").map_err(|e| e.to_string())?;
+        assert!(!claim_is_live(&claim), "a claim with no pid is stale");
+        let _ = fs::remove_dir_all(scratch.parent().unwrap_or(&scratch));
+        Ok(())
     }
 }
