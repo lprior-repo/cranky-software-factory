@@ -15,7 +15,6 @@ use crate::{
 use std::{
     collections::BTreeSet,
     env, fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -183,6 +182,56 @@ impl Change {
             no_optional_locks: false,
         }
         .run(argv, None)
+    }
+
+    /// The base worktree for this change.
+    pub(crate) fn base_dir(&self) -> Result<PathBuf, String> {
+        Ok(PathBuf::from(absolute(&self.root)?).join(".csf/base"))
+    }
+
+    /// Run `argv` in `cwd` under the name `log`.
+    pub(crate) fn run_in(
+        &self,
+        cwd: &Path,
+        log: &str,
+        limit: u64,
+        argv: &[&str],
+    ) -> Result<Output, String> {
+        self.exec(log, cwd, limit, argv)
+    }
+
+    /// Add a detached worktree at `dir` for the base commit.
+    pub(crate) fn add_worktree(&self, dir: &Path) -> Result<String, String> {
+        self.git_mutating(&[
+            "worktree",
+            "add",
+            "--detach",
+            &dir.to_string_lossy(),
+            &self.base,
+        ])
+    }
+
+    /// The repository root.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The base commit.
+    pub(crate) fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// A test change rooted at `root` for `base`.
+    #[cfg(test)]
+    pub(crate) fn fixture(root: PathBuf, base: String) -> Self {
+        Self {
+            id: "race".to_owned(),
+            root,
+            base,
+            files: Vec::new(),
+            removed: Vec::new(),
+            added: Vec::new(),
+        }
     }
 
     /// Read-only git: skip the index refresh, so two gates launched together
@@ -532,13 +581,9 @@ fn test(c: &Change) -> Verdict {
     Ok(format!("{total} tests passed, no new failure"))
 }
 
-const GENERATED: [&str; 2] = ["catalog", ".local/aws-models"];
-
 /// Tests that already fail without this change.
 fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<String>, String> {
-    let dir = PathBuf::from(absolute(&c.root)?).join(".csf/base");
-    prepare_base(c, &dir)?;
-    let out = c.exec(&format!("test-base-{package}"), &dir, 90 * MINUTE, argv)?;
+    let out = crate::base::build(c, argv, package)?;
     if passed_tests(&out.text) == 0 {
         return Err(format!(
             "the base commit could not be tested, see {}",
@@ -546,125 +591,6 @@ fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<
         ));
     }
     Ok(failed_tests(&out.text))
-}
-
-/// Create `.csf/base` once, even when two gates start it together.
-///
-/// Two `git worktree add` calls into the same path race on the new worktree's
-/// index lock, and the loser leaves a prunable `.git/worktrees/<name>1`
-/// entry behind. A claim directory, created with `create_dir`, elects the one
-/// gate that builds the tree; the other waits for the `.ready` file, then
-/// reads the finished worktree. A dead claim is retried rather than waited on
-/// forever, so a gate killed mid-build does not block every later one.
-fn prepare_base(c: &Change, dir: &Path) -> Result<(), String> {
-    if dir.join(".ready").is_file() {
-        return Ok(());
-    }
-    if let Some(parent) = dir.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let claim = dir.with_extension("base.claim");
-    // A builder that died leaves a half-made tree, and `worktree add` refuses
-    // a path that exists. Clearing it is only safe once no live builder owns
-    // the claim, so the counter guards the one case with no claim at all:
-    // a builder that released its claim without marking the tree ready.
-    let mut abandoned = 0;
-    loop {
-        // The claim is a directory whose only file is our pid. A plain file
-        // would be observable while empty, and a waiter would steal it.
-        if claim_once(&claim)? {
-            // A builder can finish while we wait for the claim, so the tree may
-            // be ready already. Building again would fail, because `worktree
-            // add` refuses a path that exists.
-            if dir.join(".ready").is_file() {
-                let _ = fs::remove_dir_all(&claim);
-                return Ok(());
-            }
-            return build_base(c, dir, &claim);
-        }
-        // The builder may have finished between our failed claim and here.
-        if dir.join(".ready").is_file() {
-            return Ok(());
-        }
-        if !claim.exists() {
-            // Its builder released the claim without marking the tree ready,
-            // so that attempt failed. Look again, and clear the wreckage only
-            // after a few looks, so a builder releasing on success is not
-            // mistaken for one that failed.
-            abandoned += 1;
-            if abandoned > 3 {
-                let _ = fs::remove_dir_all(dir);
-                abandoned = 0;
-            }
-            continue;
-        }
-        // A claim whose builder died must not block a later gate forever:
-        // steal it, once the pid is readable and gone.
-        if !claim_is_live(&claim.join("pid")) {
-            let _ = fs::remove_dir_all(&claim);
-            let _ = fs::remove_dir_all(dir);
-            continue;
-        }
-        std::thread::sleep(Duration::from_secs(2));
-    }
-}
-
-/// True when this process took the claim. `create_dir` is atomic and fails
-/// when the claim is there, so exactly one builder wins. The pid is written
-/// straight after; a claim without one is treated as live, never stolen,
-/// because the only window is the microseconds before that write.
-fn claim_once(claim: &Path) -> Result<bool, String> {
-    match fs::create_dir(claim) {
-        Ok(()) => {
-            fs::write(claim.join("pid"), std::process::id().to_string())
-                .map_err(|e| e.to_string())?;
-            Ok(true)
-        }
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-fn claim_is_live(claim: &Path) -> bool {
-    match fs::read_to_string(claim) {
-        // A claim that has no pid yet belongs to a builder that just won it.
-        Err(e) if e.kind() == ErrorKind::NotFound => true,
-        Err(_) => true,
-        // A pid file being written can be read back empty or partial, so an
-        // unparsable pid is a builder starting, not one that died. Only a
-        // pid that parses and no longer runs makes the claim stale.
-        Ok(text) => text.trim().parse::<i32>().ok().is_none_or(|pid| {
-            pid > 0
-                && std::process::Command::new("kill")
-                    .arg("-0")
-                    .arg(pid.to_string())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .is_ok_and(|status| status.success())
-        }),
-    }
-}
-
-fn build_base(c: &Change, dir: &Path, claim: &Path) -> Result<(), String> {
-    let result = (|| -> Result<(), String> {
-        let place = dir.to_string_lossy().into_owned();
-        c.git_mutating(&["worktree", "add", "--detach", &place, &c.base])?;
-        // Git does not carry generated inputs, and without them base tests fail for
-        // the wrong reason, which would excuse a real new failure.
-        for input in GENERATED.iter().filter(|input| c.root.join(input).is_dir()) {
-            fs::create_dir_all(dir.join(input)).map_err(|e| e.to_string())?;
-            let (from, to) = (format!("{input}/."), format!("{place}/{input}/"));
-            let argv = ["cp", "-a", "--reflink=auto", &from, &to];
-            succeeded(
-                &c.exec("base-inputs", &c.root, 10 * MINUTE, &argv)?,
-                "copying base inputs",
-            )?;
-        }
-        fs::write(dir.join(".ready"), c.base.as_bytes()).map_err(|e| e.to_string())
-    })();
-    let _ = fs::remove_dir_all(claim);
-    result
 }
 
 /// The name an area modelling this item may have: the first directory below
@@ -1319,107 +1245,5 @@ mod tests {
         let c = change("aib16", &["specs/tla/assessment_aib16/Spec.tla"]);
         let err = c.veil_models().err().unwrap_or_default();
         assert!(err.contains("specs/veil/aib16/Model.lean"), "{err}");
-    }
-
-    #[test]
-    fn a_dead_claim_is_stolen_and_a_live_one_is_not() -> Result<(), String> {
-        let scratch = std::env::temp_dir()
-            .join(format!("csf-base-claim-{}-", std::process::id()))
-            .join("dir");
-        let _ = fs::remove_dir_all(&scratch);
-        fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
-        let claim = scratch.with_extension("base.claim");
-        fs::create_dir(&claim).map_err(|e| e.to_string())?;
-        let pid = claim.join("pid");
-        fs::write(&pid, std::process::id().to_string()).map_err(|e| e.to_string())?;
-        assert!(claim_is_live(&pid), "this process is live");
-        fs::write(&pid, "999999999").map_err(|e| e.to_string())?;
-        assert!(!claim_is_live(&pid), "no such process");
-        fs::write(&pid, "not a pid").map_err(|e| e.to_string())?;
-        // A pid file being written can be read back empty or partial, so an
-        // unparsable pid is a builder starting, not one that died. Stealing
-        // that claim would let two builders run at once.
-        assert!(claim_is_live(&pid), "a pid being written is live");
-        fs::write(&pid, "").map_err(|e| e.to_string())?;
-        assert!(claim_is_live(&pid), "an empty pid is live");
-        fs::remove_file(&pid).map_err(|e| e.to_string())?;
-        assert!(claim_is_live(&pid), "a claim being written is live");
-        let _ = fs::remove_dir_all(scratch.parent().unwrap_or(&scratch));
-        Ok(())
-    }
-
-    #[test]
-    fn two_gates_build_the_base_worktree_once() -> Result<(), String> {
-        let scratch = std::env::temp_dir()
-            .join(format!("csf-base-race-{}-", std::process::id()))
-            .join("main");
-        let _ = fs::remove_dir_all(&scratch);
-        fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
-        let git = |args: &[&str]| -> Result<(), String> {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&scratch)
-                .args(args)
-                .output()
-                .map_err(|e| e.to_string())
-                .and_then(|out| {
-                    out.status
-                        .success()
-                        .then_some(())
-                        .ok_or_else(|| String::from_utf8_lossy(&out.stderr).into_owned())
-                })
-        };
-        git(&["init", "-q"])?;
-        fs::write(scratch.join("f.txt"), "base\n").map_err(|e| e.to_string())?;
-        git(&["add", "."])?;
-        git(&["commit", "-qm", "base"])?;
-        let base = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&scratch)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .map_err(|e| e.to_string())?;
-        let base = String::from_utf8_lossy(&base.stdout).trim().to_owned();
-        let c = Change {
-            id: "race".to_owned(),
-            root: scratch.clone(),
-            base,
-            files: Vec::new(),
-            removed: Vec::new(),
-            added: Vec::new(),
-        };
-        let dir = scratch.join(".csf/base");
-        let ready = dir.join(".ready");
-        let first = std::thread::scope(|s| {
-            let a = s.spawn(|| prepare_base(&c, &dir));
-            let b = s.spawn(|| prepare_base(&c, &dir));
-            let (a, b) = (a.join(), b.join());
-            (
-                a.unwrap_or_else(|_| Err("first gate panicked".to_owned())),
-                b.unwrap_or_else(|_| Err("second gate panicked".to_owned())),
-            )
-        });
-        let logs = scratch.join(".csf/logs/race");
-        let evidence = fs::read_dir(&logs)
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .map(|entry| {
-                        let text = fs::read_to_string(entry.path()).unwrap_or_default();
-                        format!("{}: {text}", entry.path().display())
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
-        assert!(first.0.is_ok(), "{:?}\n{evidence}", first.0.err());
-        assert!(first.1.is_ok(), "{:?}\n{evidence}", first.1.err());
-        assert!(ready.is_file(), "the worktree was marked ready");
-        assert!(
-            !dir.with_extension("base.claim").exists(),
-            "the claim is released"
-        );
-        let _ = fs::remove_dir_all(scratch.parent().unwrap_or(&scratch));
-        Ok(())
     }
 }
