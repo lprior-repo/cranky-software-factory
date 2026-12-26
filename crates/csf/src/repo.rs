@@ -552,9 +552,9 @@ fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<
 ///
 /// Two `git worktree add` calls into the same path race on the new worktree's
 /// index lock, and the loser leaves a prunable `.git/worktrees/<name>1`
-/// entry behind. The claim file, created with `create_new`, is the one gate
-/// that builds the tree; the other waits for the `.ready` file, then reads
-/// the finished worktree. A dead claim is retried rather than waited on
+/// entry behind. A claim directory, created with `create_dir`, elects the one
+/// gate that builds the tree; the other waits for the `.ready` file, then
+/// reads the finished worktree. A dead claim is retried rather than waited on
 /// forever, so a gate killed mid-build does not block every later one.
 fn prepare_base(c: &Change, dir: &Path) -> Result<(), String> {
     if dir.join(".ready").is_file() {
@@ -570,9 +570,8 @@ fn prepare_base(c: &Change, dir: &Path) -> Result<(), String> {
     // a builder that released its claim without marking the tree ready.
     let mut abandoned = 0;
     loop {
-        // Claim by renaming a directory that already holds our pid, so a
-        // waiter never sees a claim without one and mistakes a builder that
-        // is starting for one that died. A plain file would be stolen empty.
+        // The claim is a directory whose only file is our pid. A plain file
+        // would be observable while empty, and a waiter would steal it.
         if claim_once(&claim)? {
             // A builder can finish while we wait for the claim, so the tree may
             // be ready already. Building again would fail, because `worktree
