@@ -1,9 +1,8 @@
 //! The kit's own evidence: the simulator is deterministic, exercises every
 //! fault, and catches every planted bug.
-#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use csf_kit::{
-    node::{Canary, Node, Request},
+    node::{Canary, Node, NodeError, Request},
     row, sim,
     storage::{SimDisk, Storage},
     wal, Machine, Rng, Row,
@@ -54,11 +53,11 @@ impl Machine for Counter {
 }
 
 #[test]
-fn healthy_node_survives_every_fault() {
+fn healthy_node_survives_every_fault() -> Result<(), String> {
     let mut faults = sim::Faults::default();
     for seed in 0..1_500 {
         let report = sim::run_seed::<Counter>(seed, Canary::None)
-            .unwrap_or_else(|why| panic!("seed {seed}: {why}"));
+            .map_err(|why| format!("seed {seed}: {why}"))?;
         faults.add(&report.faults);
     }
     for (name, count) in [
@@ -73,6 +72,7 @@ fn healthy_node_survives_every_fault() {
     ] {
         assert!(count > 0, "the simulator never exercised {name}");
     }
+    Ok(())
 }
 
 #[test]
@@ -94,60 +94,65 @@ fn simulator_catches_every_planted_bug() {
 }
 
 #[test]
-fn log_recovers_the_longest_valid_prefix() {
-    let (first, sum) = wal::encode(wal::SEED, &[1, 2, 3]).unwrap();
-    let (second, _) = wal::encode(sum, &[4, 5]).unwrap();
+fn log_recovers_the_longest_valid_prefix() -> Result<(), &'static str> {
+    let (first, sum) = wal::encode(wal::SEED, &[1, 2, 3]).ok_or("invalid WAL test record")?;
+    let (second, _) = wal::encode(sum, &[4, 5]).ok_or("invalid WAL test record")?;
     let whole = [first.clone(), second.clone()].concat();
     assert_eq!(
         wal::recover(&whole, true).records,
         vec![vec![1, 2, 3], vec![4, 5]]
     );
     for cut in first.len()..whole.len() {
-        assert_eq!(wal::recover(&whole[..cut], true).valid_len, first.len());
+        let prefix = whole.get(..cut).ok_or("cut outside log")?;
+        assert_eq!(wal::recover(prefix, true).valid_len, first.len());
     }
     // A record is only valid after the one it was written behind.
     assert!(wal::recover(&second, true).records.is_empty());
+    Ok(())
 }
 
 #[test]
-fn every_single_bit_flip_is_rejected() {
-    let (bytes, _) = wal::encode(wal::SEED, &[7, 8, 9]).unwrap();
+fn every_single_bit_flip_is_rejected() -> Result<(), &'static str> {
+    let (bytes, _) = wal::encode(wal::SEED, &[7, 8, 9]).ok_or("invalid WAL test record")?;
     for at in 0..bytes.len() * 8 {
         let mut bad = bytes.clone();
-        bad[at / 8] ^= 1 << (at % 8);
+        *bad.get_mut(at / 8).ok_or("bit outside record")? ^= 1 << (at % 8);
         assert!(
             wal::recover(&bad, true).records.is_empty(),
             "bit {at} went unnoticed"
         );
     }
+    Ok(())
 }
 
 #[test]
-fn out_of_order_requests_are_dropped() {
+fn out_of_order_requests_are_dropped() -> Result<(), NodeError> {
     let genesis = (0, 10);
-    let mut node = Node::<Counter, _>::open(SimDisk::default(), &genesis, Canary::None).unwrap();
+    let mut node = Node::<Counter, _>::open(SimDisk::default(), &genesis, Canary::None)?;
     let ask = |seq| Request {
         client: 1,
         seq,
         cmd: vec![1],
     };
-    assert!(node.handle(&ask(0)).unwrap().is_none());
-    assert!(node.handle(&ask(2)).unwrap().is_none());
-    assert!(node.handle(&ask(1)).unwrap().is_some());
-    assert!(node.handle(&ask(2)).unwrap().is_some());
-    assert!(node.handle(&ask(1)).unwrap().is_none());
+    assert!(node.handle(&ask(0))?.is_none());
+    assert!(node.handle(&ask(2))?.is_none());
+    assert!(node.handle(&ask(1))?.is_some());
+    assert!(node.handle(&ask(2))?.is_some());
+    assert!(node.handle(&ask(1))?.is_none());
     assert_eq!(node.state(), &(2, 10));
     assert_eq!(node.commits(), 2);
+    Ok(())
 }
 
 #[test]
-fn reopening_a_log_that_lies_is_an_error() {
+fn reopening_a_log_that_lies_is_an_error() -> Result<(), Box<dyn std::error::Error>> {
     let mut disk = SimDisk::default();
-    let (first, sum) = wal::encode(wal::SEED, &[0, 10]).unwrap();
+    let (first, sum) = wal::encode(wal::SEED, &[0, 10]).ok_or("invalid WAL test record")?;
     // Adding 1 is accepted, but this record claims it was refused.
-    let (second, _) = wal::encode(sum, &[1, 1, 1, 1]).unwrap();
-    disk.append(&[first, second].concat()).unwrap();
+    let (second, _) = wal::encode(sum, &[1, 1, 1, 1]).ok_or("invalid WAL test record")?;
+    disk.append(&[first, second].concat())?;
     assert!(Node::<Counter, _>::open(disk, &(0, 10), Canary::None).is_err());
+    Ok(())
 }
 
 #[test]
