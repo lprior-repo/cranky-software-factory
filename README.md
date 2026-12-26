@@ -113,8 +113,12 @@ the whole limit may have gone on waiting for a seat in the shared proof queue.
 A wrapper banner such as target-reaper's `Scratch evidence:` line is not output,
 so a queued tool is still reported as having printed nothing; the 30s heartbeat
 says the same while the run is still going.
-A Verus file that does not compile prints rustc errors and no results, so the
-verdict names the first error, its place, and how many there were; an empty log
-says it printed nothing, which points at the run rather than at the proof.
+
+If Verus cannot compile the proof, the verdict gives the first error, its location
+when available, and the error count. `Verus printed nothing` means the log is
+empty or contains only wrapper banners. `Verus printed no results` means there
+was other output but no verification summary or compiler diagnostic. Both fail
+even if the tool exits zero. Read the per-run file named in the verdict, since a
+later run can replace the shared log.
 
 `csf repo verify ID` applies the same idea to a change in an existing repository.

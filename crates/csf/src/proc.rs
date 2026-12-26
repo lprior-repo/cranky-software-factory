@@ -1,6 +1,8 @@
 //! Runs tools. Output goes to a log file, because agents need to read it later.
 
+use crate::parse::silent;
 use std::{
+    cell::Cell,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -32,7 +34,29 @@ pub struct Tool<'a> {
 pub struct Output {
     pub ok: bool,
     pub text: String,
-    pub log: PathBuf,
+    log: RunLog,
+}
+
+/// Exit zero alone is not a pass. Keep the original until the gate has
+/// finished judging the output, even if another run replaces the stable log.
+struct RunLog {
+    path: PathBuf,
+    keep: Cell<bool>,
+}
+
+impl Output {
+    pub fn failure_log(&self) -> &Path {
+        self.log.keep.set(true);
+        &self.log.path
+    }
+}
+
+impl Drop for RunLog {
+    fn drop(&mut self) {
+        if !self.keep.get() {
+            let _best_effort = fs::remove_file(&self.path);
+        }
+    }
 }
 
 impl Tool<'_> {
@@ -40,7 +64,7 @@ impl Tool<'_> {
     /// `timeout` owns the child, so grandchildren such as solvers die with it.
     /// `setpriv` ends `timeout` when `csf` itself is killed, so no orphan keeps running.
     pub fn run(&self, argv: &[&str], input: Option<&Path>) -> Result<Output, String> {
-        let name = argv.first().copied().unwrap_or_default();
+        let name = argv.first().copied().ok_or("no program to run")?;
         fs::create_dir_all(self.logs).map_err(|e| e.to_string())?;
         // A process id and a run number keep two gates launched together from
         // clobbering each other's evidence: `git` is one name, and its log held
@@ -98,10 +122,7 @@ impl Tool<'_> {
         // never truncates a run in flight. A failure keeps its own file, because
         // that is the one the verdict names; a pass leaves only the stable copy.
         let stable = self.logs.join(format!("{}.log", self.log));
-        publish(&log, &stable);
-        if ok {
-            let _best_effort = fs::remove_file(&log);
-        }
+        let published = publish(&log, &stable);
         match status.code() {
             // The log still holds the partial output, so name it.
             Some(124 | 137) => {
@@ -114,16 +135,20 @@ impl Tool<'_> {
                     true => format!(
                         "`{name}` printed nothing in {seconds}s, so it may have \
                          waited the whole limit for a proof-queue seat, see {}",
-                        stable.display()
+                        log.display()
                     ),
-                    false => format!(
-                        "`{name}` hit its {seconds}s limit, see {}",
-                        stable.display()
-                    ),
+                    false => format!("`{name}` hit its {seconds}s limit, see {}", log.display()),
                 })
             }
             Some(126 | 127) => Err(format!("`{name}` is not installed")),
-            _ => Ok(Output { ok, text, log }),
+            _ => Ok(Output {
+                ok,
+                text,
+                log: RunLog {
+                    path: log,
+                    keep: Cell::new(!ok || !published),
+                },
+            }),
         }
     }
 }
@@ -131,14 +156,18 @@ impl Tool<'_> {
 /// Put one finished log at the stable name readers follow. A rename is atomic,
 /// so a reader never sees a half-copied file, and a losing race leaves the
 /// winner's whole log in place.
-fn publish(from: &Path, to: &Path) {
+fn publish(from: &Path, to: &Path) -> bool {
     // Both parts of the name matter: the run number separates gates inside one
     // process, and the process id separates two `csf` processes on one worktree.
     let temp = to.with_extension(format!("{}-{}.tmp", std::process::id(), unique_run()));
-    if fs::copy(from, &temp).is_ok() {
-        let _best_effort = fs::rename(&temp, to);
+    if fs::copy(from, &temp)
+        .and_then(|_| fs::rename(&temp, to))
+        .is_ok()
+    {
+        return true;
     }
     let _best_effort = fs::remove_file(&temp);
+    false
 }
 
 fn read(mut file: File) -> Result<String, String> {
@@ -146,19 +175,6 @@ fn read(mut file: File) -> Result<String, String> {
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// Lines a wrapper prints before the tool says anything itself. target-reaper
-/// writes its scratch banner while it sets up, so a proof tool sitting in the
-/// queue has a log that is not empty but holds no output of its own.
-const WRAPPER: [&str; 1] = ["Scratch evidence:"];
-
-/// True when a log holds nothing but wrapper banners, which is a run that has
-/// not started working yet.
-fn silent(text: &str) -> bool {
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .all(|line| WRAPPER.iter().any(|prefix| line.starts_with(prefix)))
 }
 
 /// The periodic line for a run in progress. A tool that has printed nothing is
@@ -275,10 +291,11 @@ mod tests {
         );
         assert!(
             out.log
+                .path
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with("git.")),
             "the log is not process-unique: {}",
-            out.log.display()
+            out.log.path.display()
         );
         Ok(())
     }
@@ -303,10 +320,12 @@ mod tests {
         let kept = fs::read_to_string(&stable).map_err(|e| e.to_string())?;
         assert!(passing.ok, "the passing run failed: {}", passing.text);
         assert!(kept.contains("passed"), "the stable log lacks the pass");
+        let path = passing.log.path.clone();
+        drop(passing);
         assert!(
-            !passing.log.exists(),
+            !path.exists(),
             "a pass left a pid log behind: {}",
-            passing.log.display()
+            path.display()
         );
         let failing = Tool {
             logs: &scratch,
@@ -317,10 +336,12 @@ mod tests {
         }
         .run(&["sh", "-c", "echo broken; exit 1"], None)?;
         assert!(!failing.ok, "the failing run was accepted");
+        let path = failing.log.path.clone();
+        drop(failing);
         assert!(
-            failing.log.exists(),
+            path.exists(),
             "a failure lost the log the verdict names: {}",
-            failing.log.display()
+            path.display()
         );
         let kept = fs::read_to_string(&stable).map_err(|e| e.to_string())?;
         assert!(kept.contains("broken"), "the stable log lacks the failure");
@@ -345,14 +366,16 @@ mod tests {
         .err()
         .ok_or("a run past its limit was accepted")?;
         assert!(err.contains("1s limit"), "the limit is unnamed: {err}");
-        assert!(err.contains("tla.log"), "the log is unnamed: {err}");
+        let (_, path) = err.rsplit_once(", see ").ok_or("missing timeout log")?;
         let kept = fs::read_to_string(scratch.join("tla.log")).map_err(|e| e.to_string())?;
         assert!(kept.contains("partial"), "the partial log was lost");
+        fs::write(scratch.join("tla.log"), "new run").map_err(|e| e.to_string())?;
+        assert_eq!(fs::read_to_string(path).map_err(|e| e.to_string())?, kept);
         let _ = fs::remove_dir_all(&scratch);
         Ok(())
     }
 
-    /// A run that printed nothing spent its whole limit before it started.
+    /// A run that printed nothing may have spent its whole limit queued.
     #[test]
     fn a_silent_timeout_names_the_proof_queue() -> Result<(), String> {
         let scratch = std::env::temp_dir().join(format!("csf-silent-{}-logs", std::process::id()));
@@ -372,7 +395,9 @@ mod tests {
         // waiting for a seat, so the verdict must not read like a failed proof.
         assert!(err.contains("printed nothing in 1s"), "{err}");
         assert!(err.contains("proof-queue seat"), "{err}");
-        assert!(err.contains("verus.log"), "{err}");
+        let (_, path) = err.rsplit_once(", see ").ok_or("missing timeout log")?;
+        assert_ne!(PathBuf::from(path), scratch.join("verus.log"));
+        assert_eq!(fs::read_to_string(path).map_err(|e| e.to_string())?, "");
         let _ = fs::remove_dir_all(&scratch);
         Ok(())
     }
@@ -454,9 +479,9 @@ mod tests {
         let slow = slow.map_err(|e| format!("{e:?}"))??;
         let fast = fast?;
         assert!(
-            slow.log != fast.log,
+            slow.log.path != fast.log.path,
             "two runs shared one log: {}",
-            slow.log.display()
+            slow.log.path.display()
         );
         assert!(
             slow.text.contains("slow-evidence"),
@@ -466,7 +491,7 @@ mod tests {
             fast.text.contains("fast-evidence"),
             "the fast run lost its evidence"
         );
-        let kept = fs::read_to_string(&slow.log).map_err(|e| e.to_string())?;
+        let kept = fs::read_to_string(&slow.log.path).map_err(|e| e.to_string())?;
         assert!(
             kept.contains("slow-evidence"),
             "the slow run's file was overwritten: {kept}"

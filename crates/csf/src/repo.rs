@@ -511,7 +511,7 @@ fn lint(c: &Change) -> Verdict {
         if !mine.is_empty() || (!out.ok && (errors.is_empty() || out.text.contains(": error[E"))) {
             return Err(format!(
                 "clippy on {package}, see {}\n     {}",
-                out.log.display(),
+                out.failure_log().display(),
                 mine.join("\n     ")
             ));
         }
@@ -554,7 +554,7 @@ fn test(c: &Change) -> Verdict {
         if passed == 0 {
             return Err(format!(
                 "no test of {package} passed, see {}",
-                out.log.display()
+                out.failure_log().display()
             ));
         }
         total += passed;
@@ -570,7 +570,7 @@ fn test(c: &Change) -> Verdict {
                 return Err(format!(
                     "{package} fails: {}, see {}",
                     new.join(", "),
-                    out.log.display()
+                    out.failure_log().display()
                 ));
             }
         }
@@ -587,7 +587,7 @@ fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<
     if passed_tests(&out.text) == 0 {
         return Err(format!(
             "the base commit could not be tested, see {}",
-            out.log.display()
+            out.failure_log().display()
         ));
     }
     Ok(failed_tests(&out.text))
@@ -702,7 +702,7 @@ fn tla(c: &Change) -> Verdict {
     if passed != total || explored < proofs {
         return Err(format!(
             "{passed} of {total} configs passed, {explored} explored states, see {}",
-            out.log.display()
+            out.failure_log().display()
         ));
     }
     Ok(format!(
@@ -746,7 +746,10 @@ fn flux(c: &Change) -> Verdict {
                 "{proof}: expected refinement violation, {proof_summary}"
             ));
         } else {
-            return Err(format!("{proof}: flux failed, see {}", out.log.display()));
+            return Err(format!(
+                "{proof}: flux failed, see {}",
+                out.failure_log().display()
+            ));
         }
     }
     Ok(format!(
@@ -937,7 +940,10 @@ fn mutants(c: &Change) -> Verdict {
     match parse::number_before(&out.text, " caught") {
         Some(caught) if caught > 0 => succeeded(&out, "mutation testing")
             .map(|()| format!("{caught} mutants caught, none missed")),
-        _ => Err(format!("no mutant was caught, see {}", out.log.display())),
+        _ => Err(format!(
+            "no mutant was caught, see {}",
+            out.failure_log().display()
+        )),
     }
 }
 

@@ -52,7 +52,16 @@ struct Defect {
     log: Option<(&'static str, &'static str)>,
 }
 
-const RULES: [Defect; 12] = [
+const RULES: [Defect; 13] = [
+    Defect {
+        gate: "pure",
+        name: "a test target with no harness",
+        file: "slices/holds/core/Cargo.toml",
+        from: "[lints]\nworkspace = true",
+        to: "[lints]\nworkspace = true\n\n[[test]]\nname = \"fake\"\nharness = false",
+        verdict: "[[test]] may not set harness = false",
+        log: None,
+    },
     Defect {
         gate: "trace",
         name: "a requirement keeps only refusal examples",
@@ -268,7 +277,7 @@ const RUNS: [Defect; 11] = [
     },
 ];
 
-const PROOFS_SEEDED: [Defect; 29] = [
+const PROOFS_SEEDED: [Defect; 28] = [
     Defect {
         gate: "veil",
         name: "conservation drops a term",
@@ -459,15 +468,6 @@ const PROOFS_SEEDED: [Defect; 29] = [
         log: None,
     },
     Defect {
-        gate: "pure",
-        name: "a test target with no harness",
-        file: "slices/holds/core/Cargo.toml",
-        from: "[lints]\nworkspace = true",
-        to: "[lints]\nworkspace = true\n\n[[test]]\nname = \"fake\"\nharness = false",
-        verdict: "[[test]] may not set harness = false",
-        log: None,
-    },
-    Defect {
         gate: "veil",
         name: "a printed Veil verdict instead of a proof",
         file: VEIL,
@@ -647,7 +647,7 @@ fn copy(from: &Path, to: &Path) -> Checked {
     make(to)?;
     for entry in fs::read_dir(from).map_err(explain(from))? {
         let source = entry.map_err(|e| e.to_string())?.path();
-        let name = source.file_name().unwrap_or_default();
+        let name = source.file_name().ok_or("source has no file name")?;
         let target = to.join(name);
         if !source.is_dir() {
             fs::copy(&source, &target).map_err(explain(&source))?;
@@ -763,7 +763,24 @@ fn build_and_run_gates_reject_their_defects() -> Checked {
 
 #[test]
 fn proof_gates_reject_their_defects() -> Checked {
-    let wanted = env::var("CSF_PROOF_DEFECTS").unwrap_or_default();
+    for defect in &PROOFS_SEEDED {
+        if !PROOF_GATES.contains(&defect.gate) {
+            return Err(format!(
+                "unselectable {} defect: {}",
+                defect.gate, defect.name
+            ));
+        }
+    }
+    for gate in PROOF_GATES {
+        if !PROOFS_SEEDED.iter().any(|d| d.gate == gate) {
+            return Err(format!("no seeded defect for {gate}"));
+        }
+    }
+    let wanted = match env::var("CSF_PROOF_DEFECTS") {
+        Ok(value) => value,
+        Err(env::VarError::NotPresent) => String::new(),
+        Err(error) => return Err(error.to_string()),
+    };
     if wanted.is_empty() {
         say(&format!(
             "SKIPPED     {} proof-gate defects ({}). Run them with CSF_PROOF_DEFECTS=all",
@@ -824,6 +841,35 @@ fn a_spec_edited_after_freeze_is_rejected() -> Checked {
         "{why}"
     );
     say(&format!("CAUGHT      locked    {}: {why}", edit.name));
+    Ok(())
+}
+
+#[test]
+fn a_silent_success_keeps_the_log_named_in_the_failure() -> Checked {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bench = Bench::new("silent-verus")?;
+    let tool = bench.home.join("tools/verus");
+    let mut evidence = Vec::new();
+    for (message, reason) in [
+        ("", "Verus printed nothing"),
+        ("Scratch evidence: scratch/run", "Verus printed nothing"),
+        ("Verifying proof.rs", "Verus printed no results"),
+    ] {
+        write(&tool, &format!("#!/bin/sh\nprintf '%s' '{message}'\n"))?;
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).map_err(explain(&tool))?;
+        let output = bench.without_tools(&["gate", "holds", "verus"])?;
+        let text = stdout(&output);
+        assert!(!output.status.success(), "accepted {message:?}: {text}");
+        let why = verdict(&text, "FAIL", "verus").ok_or(text)?;
+        assert!(why.contains(reason), "{why}");
+        let (_, log) = why.rsplit_once(", see ").ok_or_else(|| why.clone())?;
+        evidence.push((bench.project.join(log), message));
+    }
+    // The stable copy now contains the last run, not the first two.
+    for (path, message) in evidence {
+        assert_eq!(read(&path)?, message, "{}", path.display());
+    }
     Ok(())
 }
 

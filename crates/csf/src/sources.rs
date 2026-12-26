@@ -74,22 +74,22 @@ fn place(root: &Path, source: &Source) -> Result<&'static str, String> {
         };
         tool.run(&[&["git"], args].concat(), None)
     };
-    let read = |cwd: &Path, args: &[&str]| git(cwd, args, true);
-    let write = |cwd: &Path, args: &[&str]| git(cwd, args, false);
-    let must = |args: &[&str]| {
-        let out = read(&dir, args)?;
-        out.ok
-            .then_some(out.text)
-            .ok_or_else(|| format!("git {} failed, see {}", args.join(" "), out.log.display()))
+    let checked = |args: &[&str], no_optional_locks| {
+        let out = git(&dir, args, no_optional_locks)?;
+        if out.ok {
+            Ok(out.text)
+        } else {
+            Err(format!(
+                "git {} failed, see {}",
+                args.join(" "),
+                out.failure_log().display()
+            ))
+        }
     };
-    let must_write = |args: &[&str]| {
-        let out = write(&dir, args)?;
-        out.ok
-            .then_some(out.text)
-            .ok_or_else(|| format!("git {} failed, see {}", args.join(" "), out.log.display()))
-    };
+    let must = |args: &[&str]| checked(args, true);
+    let must_write = |args: &[&str]| checked(args, false);
     if !dir.exists() {
-        let out = write(
+        let out = git(
             root,
             &[
                 "clone",
@@ -99,9 +99,10 @@ fn place(root: &Path, source: &Source) -> Result<&'static str, String> {
                 source.url,
                 source.name,
             ],
+            false,
         )?;
         if !out.ok {
-            return Err(format!("clone failed, see {}", out.log.display()));
+            return Err(format!("clone failed, see {}", out.failure_log().display()));
         }
         must_write(&["checkout", "--quiet", "--detach", source.commit])?;
         return Ok("cloned");

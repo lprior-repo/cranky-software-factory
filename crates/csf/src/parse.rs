@@ -3,6 +3,13 @@
 
 pub type Verdict = Result<String, String>;
 
+/// A wrapper may announce its scratch directory before the tool gets a seat.
+pub fn silent(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .all(|line| line.is_empty() || line.starts_with("Scratch evidence:"))
+}
+
 /// The integer that directly follows `label`.
 pub fn number_after(text: &str, label: &str) -> Option<u64> {
     let rest = text.split_once(label)?.1.trim_start();
@@ -83,7 +90,7 @@ pub fn verus(text: &str) -> Verdict {
             Some(why) => Err(why),
             // An empty log is a different problem from a log whose results are
             // missing, and the reader can only tell if the verdict says which.
-            None if text.trim().is_empty() => Err("Verus printed nothing".to_owned()),
+            None if silent(text) => Err("Verus printed nothing".to_owned()),
             None => Err("Verus printed no results".to_owned()),
         };
     };
@@ -98,43 +105,29 @@ pub fn verus(text: &str) -> Verdict {
 /// The message of a rustc error line, in either form it prints: `error: no
 /// method` or `error[E0599]: no method`. A warning is not an error.
 fn error_message(line: &str) -> Option<&str> {
+    // rustc and cargo both repeat the count of earlier errors.
+    if line.starts_with("error: aborting due to") || line.starts_with("error: could not compile") {
+        return None;
+    }
     let (head, message) = line.split_once(':')?;
-    let named = head == "error" || head.starts_with("error[");
-    named.then(|| message.trim())
-}
-
-/// rustc ends by counting the errors it already printed, and cargo repeats the
-/// count. Neither is another error.
-fn closing_error(line: &str) -> bool {
-    line.starts_with("error: aborting due to") || line.starts_with("error: could not compile")
+    let named = head == "error" || (head.starts_with("error[") && head.ends_with(']'));
+    let message = message.trim();
+    (named && !message.is_empty()).then_some(message)
 }
 
 /// The first rustc error in a log, where it is, and how many there were. Verus
 /// runs the compiler first, so a proof file that does not build never reports
 /// results.
 fn compile_errors(text: &str) -> Option<String> {
-    let mut count = 0_usize;
-    let mut first: Option<&str> = None;
-    let mut place: Option<&str> = None;
-    for line in text.lines().map(str::trim_start) {
-        if let Some(message) = error_message(line) {
-            if closing_error(line) {
-                continue;
-            }
-            count = count.saturating_add(1);
-            if first.is_none() {
-                first = Some(message);
-            }
-            continue;
-        }
-        // rustc points at the place under the error it belongs to.
-        if count == 1 && place.is_none() {
-            if let Some(found) = line.strip_prefix("--> ") {
-                place = Some(found.trim());
-            }
-        }
-    }
-    let first = first?;
+    let mut lines = text.lines().map(str::trim);
+    let first = lines.find_map(error_message)?;
+    // Only the arrow immediately under this error belongs to it. A warning
+    // below a locationless error can have an arrow of its own.
+    let place = lines
+        .clone()
+        .next()
+        .and_then(|line| line.strip_prefix("--> "));
+    let count = lines.filter_map(error_message).count() + 1;
     let named = match place {
         Some(at) => format!("{first} at {at}"),
         None => first.to_owned(),
@@ -182,7 +175,7 @@ pub fn kani(text: &str, harnesses: usize) -> Verdict {
 
 /// The harness that a report is about, with its covers reached and declared.
 fn covers(report: &str) -> (&str, u64, u64) {
-    let name = report.split("...").next().unwrap_or_default();
+    let name = report.split_once("...").map_or(report, |(name, _)| name);
     let (hit, all) = report
         .lines()
         .filter(|line| line.contains("cover properties satisfied"))
@@ -395,8 +388,7 @@ fn flux_duration(duration: &str) -> bool {
             return false;
         }
     }
-    parts.len() == 1
-        || duration_part(parts.last().copied().unwrap_or_default()).is_some_and(|(_, r)| r == 3)
+    parts.len() == 1 || rank == 3
 }
 
 fn duration_part(part: &str) -> Option<(&str, usize)> {
@@ -417,7 +409,10 @@ fn duration_part(part: &str) -> Option<(&str, usize)> {
 }
 
 fn decimal(value: &str) -> bool {
-    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let (whole, fraction) = match value.split_once('.') {
+        Some(parts) => parts,
+        None => (value, ""),
+    };
     !whole.is_empty()
         && whole.bytes().all(|b| b.is_ascii_digit())
         && (fraction.is_empty() || fraction.bytes().all(|b| b.is_ascii_digit()))
@@ -668,6 +663,15 @@ error: could not compile `survivor` (lib) due to 1 previous error
             Some("Verus printed nothing")
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_warning_does_not_supply_the_error_location() {
+        let text = "error: invalid option\nwarning: unused item\n  --> other.rs:42:5\n";
+        assert_eq!(
+            verus(text).err().as_deref(),
+            Some("Verus did not compile: invalid option")
+        );
     }
 
     #[test]

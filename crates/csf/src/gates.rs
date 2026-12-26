@@ -210,12 +210,12 @@ pub fn succeeded(output: &Output, what: &str) -> Result<(), String> {
     output
         .ok
         .then_some(())
-        .ok_or_else(|| format!("{what} failed, see {}", output.log.display()))
+        .ok_or_else(|| format!("{what} failed, see {}", output.failure_log().display()))
 }
 
 /// Combine the exit status with the evidence in the text. Both must be good.
 pub fn judge(output: &Output, what: &str, verdict: Verdict) -> Verdict {
-    let verdict = verdict.map_err(|why| format!("{why}, see {}", output.log.display()));
+    let verdict = verdict.map_err(|why| format!("{why}, see {}", output.failure_log().display()));
     verdict.and_then(|proof| succeeded(output, what).map(|()| proof))
 }
 
@@ -671,7 +671,12 @@ fn flux(s: &Slice) -> Verdict {
     out.text
         .contains(&checked)
         .then(|| format!("{summary}, guards checked, canaries rejected"))
-        .ok_or_else(|| format!("Flux never checked the slice, see {}", out.log.display()))
+        .ok_or_else(|| {
+            format!(
+                "Flux never checked the slice, see {}",
+                out.failure_log().display()
+            )
+        })
 }
 
 fn verus(s: &Slice) -> Verdict {
@@ -733,7 +738,10 @@ fn mutants(s: &Slice) -> Verdict {
     let out = s.exec("mutants", &s.root, 60 * MINUTE, &argv)?;
     let caught = parse::number_before(&out.text, " caught").unwrap_or(0);
     if caught == 0 {
-        return Err(format!("no mutant was caught, see {}", out.log.display()));
+        return Err(format!(
+            "no mutant was caught, see {}",
+            out.failure_log().display()
+        ));
     }
     succeeded(&out, "mutation testing").map(|()| format!("{caught} mutants caught, none missed"))
 }
@@ -755,7 +763,10 @@ fn fuzz(s: &Slice) -> Verdict {
     let runs = parse::number_after(&out.text, "stat::number_of_executed_units:").unwrap_or(0);
     succeeded(&out, "fuzzing")?;
     if runs < 1_000 {
-        return Err(format!("only {runs} fuzz runs, see {}", out.log.display()));
+        return Err(format!(
+            "only {runs} fuzz runs, see {}",
+            out.failure_log().display()
+        ));
     }
     Ok(format!("{runs} inputs, no crash"))
 }
