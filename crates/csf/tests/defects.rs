@@ -800,8 +800,43 @@ fn proof_gates_reject_their_defects() -> Checked {
 }
 
 #[test]
-fn repo_approval_survives_a_path_prefix_but_not_a_model_edit() -> Checked {
-    let bench = Bench::new("repo-lock")?;
+fn repo_shortcuts_reject_panics_hidden_in_helpers() -> Checked {
+    let bench = repo_bench("repo-panic")?;
+    let check = || {
+        output(
+            bench
+                .command(&["repo", "gate", "holds", "shortcuts"])
+                .env("CSF_BASE", "HEAD"),
+        )
+    };
+    let path = bench.project.join("tests/evidence.rs");
+    make(&bench.project.join("tests"))?;
+    write(
+        &path,
+        r#"fn valid(panic: &str) -> Result<(), String> { assert!(panic != "panic!()"); Ok(()) }"#,
+    )?;
+    let good = check()?;
+    assert!(good.status.success(), "{good:?}");
+    write(&path, "fn valid() { std::panic ! (\"valid evidence\") }\n")?;
+    let harness = bench.project.join("verification/holds-kani/src");
+    make(&harness)?;
+    write(
+        &harness.join("lib.rs"),
+        "fn evidence() { unreachable!() }\n",
+    )?;
+    let bad = check()?;
+    let text = stdout(&bad);
+    assert!(!bad.status.success(), "{bad:?}");
+    assert!(text.contains("tests/evidence.rs:1: `panic!`"), "{text}");
+    assert!(
+        text.contains("holds-kani/src/lib.rs:1: `unreachable!`"),
+        "{text}"
+    );
+    Ok(())
+}
+
+fn repo_bench(name: &str) -> Checked<Bench> {
+    let bench = Bench::new(name)?;
     let git = |args: &[&str]| -> Checked {
         let result = output(Command::new("git").current_dir(&bench.project).args(args))?;
         if !result.status.success() {
@@ -822,6 +857,12 @@ fn repo_approval_survives_a_path_prefix_but_not_a_model_edit() -> Checked {
         "-qm",
         "base",
     ])?;
+    Ok(bench)
+}
+
+#[test]
+fn repo_approval_survives_a_path_prefix_but_not_a_model_edit() -> Checked {
+    let bench = repo_bench("repo-lock")?;
     let model = "specs/veil/holds/Model.lean";
     make(&bench.project.join("specs/tla/holds"))?;
     write(

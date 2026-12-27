@@ -423,7 +423,7 @@ fn scope(c: &Change) -> Verdict {
 }
 
 fn shortcuts(c: &Change) -> Verdict {
-    none(rules::shortcuts(&c.added), "no shortcut added")
+    none(rules::repo_shortcuts(&c.added), "no shortcut added")
 }
 
 fn comments(c: &Change) -> Verdict {

@@ -279,6 +279,33 @@ fn marker_hits(path: &str, text: &str, markers: &[&str]) -> Vec<String> {
         .collect()
 }
 
+pub fn repo_shortcuts(sources: &[Source]) -> Vec<String> {
+    let mut problems = shortcuts(sources);
+    for source in sources.iter().filter(|s| s.path.ends_with(".rs")) {
+        let code = code_only(&source.text);
+        for (at, bang) in code.match_indices('!') {
+            if !code
+                .get(at.saturating_add(bang.len())..)
+                .is_some_and(|rest| rest.trim_start().starts_with(['(', '[', '{']))
+            {
+                continue;
+            }
+            let Some(before) = code.get(..at) else {
+                continue;
+            };
+            let prefix = before.trim_end();
+            let name = prefix
+                .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+                .next();
+            if let Some(mac @ ("panic" | "unreachable")) = name {
+                let line = prefix.lines().count();
+                problems.push(format!("{}:{line}: `{mac}!`", source.path));
+            }
+        }
+    }
+    problems
+}
+
 pub fn shortcuts(sources: &[Source]) -> Vec<String> {
     sources
         .iter()
