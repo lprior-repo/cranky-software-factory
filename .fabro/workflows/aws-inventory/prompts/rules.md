@@ -16,7 +16,13 @@
 - `. .csf/env && csf repo gate {{ inputs.bead }} NAME...` runs single gates: `scope shortcuts lint test veil tla flux verus kani linked mutants`. After approval, `locked` checks the frozen specification without replacing it. Full tool output is in `.csf/logs/{{ inputs.bead }}/`. Read the log before you change anything.
 - The toolchain is Rust 1.100, edition 2024. Build one package at a time with `cargo ... --locked -p PACKAGE`. The workspace is large.
 - Your shell kills a command after 10 minutes at most, and after 10 seconds unless you pass `timeout_ms`. Always pass `timeout_ms`.
-- The provers and long tests wait in a queue shared by the whole machine. Start them in the background and poll:
-  `. .csf/env && nohup csf repo gate {{ inputs.bead }} verus > .csf/verus.out 2>&1 &`
-  A quiet command is usually waiting. Never kill, skip or bypass the queue, and never call the provers by a path that avoids it.
+- For long commands, record the job's PID and use a separate output file per attempt. For example:
+  ```sh
+  . .csf/env || exit 1
+  log=$(mktemp .csf/verus.XXXXXXXX.out) || exit 1
+  nohup csf repo gate {{ inputs.bead }} verus > "$log" 2>&1 < /dev/null &
+  printf 'pid=%s log=%s\n' "$!" "$log"
+  ```
+- Check the log immediately. If still running, use `timeout 240s tail --pid=PID -f /dev/null` with `timeout_ms=260000`, substituting the recorded PID. This returns as soon as the process exits. Exit 124 means the wait expired, not that the gate failed. Read the log after each wait. Never use a fixed multi-minute sleep or wait on unrelated jobs by name.
+- Only the recorded gate's final verdict counts. Missing output, a finished wait or a targeted diagnostic is not a pass. Do not repeat a running command. Never kill, skip or bypass the queue, and never call the provers by a path that avoids it.
 - Before you finish, wait for every background command you started. The next step uses the same files.
