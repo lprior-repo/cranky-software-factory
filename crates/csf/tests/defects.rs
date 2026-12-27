@@ -36,7 +36,25 @@ struct Defect {
     log: Option<(&'static str, &'static str)>,
 }
 
-const RULES: [Defect; 13] = [
+const RULES: [Defect; 15] = [
+    Defect {
+        gate: "shortcuts",
+        name: "a Rust test unwraps a value",
+        file: BEHAVIOUR,
+        from: "Some(account) => account,",
+        to: "Some(account) => Some(account).unwrap (),",
+        verdict: "behaviour.rs:5: `.unwrap(`",
+        log: None,
+    },
+    Defect {
+        gate: "shortcuts",
+        name: "a Kani harness expects success after an assumption",
+        file: PROOFS,
+        from: "Some(account) => account,",
+        to: "Some(account) => Some(account)\n            .expect(\"valid account\"),",
+        verdict: "proofs.rs:8: `.expect(`",
+        log: None,
+    },
     Defect {
         gate: "pure",
         name: "a test target with no harness",
@@ -552,6 +570,7 @@ impl Bench {
             .current_dir(&self.project)
             .env("TMPDIR", self.home.join("tmp"))
             .env("XDG_STATE_HOME", self.home.join("state"))
+            .env_remove("CARGO_BUILD_BUILD_DIR")
             .env_remove("CARGO_TARGET_DIR");
         command
     }

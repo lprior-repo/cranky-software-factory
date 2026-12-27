@@ -253,27 +253,49 @@ fn compact(text: &str) -> (String, Vec<usize>) {
         )
 }
 
+const UNCHECKED_CALLS: [&str; 8] = [
+    ".unwrap(",
+    ".expect(",
+    ".unwrap_err(",
+    ".expect_err(",
+    "::unwrap(",
+    "::expect(",
+    "::unwrap_err(",
+    "::expect_err(",
+];
+
+fn marker_hits(path: &str, text: &str, markers: &[&str]) -> Vec<String> {
+    let (code, lines) = compact(text);
+    markers
+        .iter()
+        .flat_map(|marker| {
+            let bare: String = marker.split_whitespace().collect();
+            code.match_indices(&bare)
+                .filter(|(at, _)| !permitted(path, code.get(..*at), marker))
+                .filter_map(|(at, _)| lines.get(at))
+                .map(|line| format!("{path}:{line}: `{marker}`"))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 pub fn shortcuts(sources: &[Source]) -> Vec<String> {
     sources
         .iter()
         .flat_map(|source| {
-            let extension = source.path.rsplit('.').next().unwrap_or_default();
-            let markers = SHORTCUTS
-                .iter()
-                .find(|(e, _)| *e == extension)
-                .map_or(&[][..], |(_, m)| m);
-            let (code, lines) = compact(&source.text);
-            markers
-                .iter()
-                .flat_map(|marker| {
-                    let bare: String = marker.split_whitespace().collect();
-                    code.match_indices(&bare)
-                        .filter(|(at, _)| !permitted(&source.path, code.get(..*at), marker))
-                        .filter_map(|(at, _)| lines.get(at))
-                        .map(|line| format!("{}:{line}: `{marker}`", source.path))
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>()
+            let extension = source.path.rsplit('.').next();
+            let Some((_, markers)) = SHORTCUTS.iter().find(|(e, _)| Some(*e) == extension) else {
+                return Vec::new();
+            };
+            let mut hits = marker_hits(&source.path, &source.text, markers);
+            if extension == Some("rs") {
+                hits.extend(marker_hits(
+                    &source.path,
+                    &code_only(&source.text),
+                    &UNCHECKED_CALLS,
+                ));
+            }
+            hits
         })
         .collect()
 }
@@ -1051,6 +1073,10 @@ mod tests {
             ("core/src/lib.rs", "unsafe  { }"),
             ("flux/src/lib.rs", "#[flux_rs::trusted]"),
             ("core/tests/a.rs", "#[ignore]"),
+            ("core/tests/a.rs", "result . expect_err(\"invalid\");"),
+            ("core/tests/a.rs", "result.unwrap_err();"),
+            ("core/src/lib.rs", "Option::unwrap(value)"),
+            ("core/src/lib.rs", "Result::expect(value, msg)"),
             ("veil/Model.lean", "theorem t : False := by sorry"),
             ("tla/Spec.tla", "AXIOM Total = 0"),
             ("tla/Spec.cfg", "CONSTRAINT Small"),
@@ -1061,6 +1087,11 @@ mod tests {
             );
         }
         assert!(shortcuts(&source("core/src/proofs.rs", "kani::assume(x.is_some());")).is_empty());
+        assert!(shortcuts(&source(
+            "core/src/lib.rs",
+            r#"let note = ".expect("; value.unwrap_or_default()"#
+        ))
+        .is_empty());
     }
 
     #[test]

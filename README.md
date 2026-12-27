@@ -45,7 +45,7 @@ Run `csf list` for the current list.
 | Gate | What must hold |
 |---|---|
 | `trace` | Every requirement in `slice.md` reaches a model and a Rust check |
-| `shortcuts`, `pure` | Nothing is assumed, admitted, trusted or ignored, and the core has no I/O |
+| `shortcuts`, `pure` | No unapproved assumptions, admissions, trust or ignored checks. No Rust `unwrap`, `expect`, `unwrap_err` or `expect_err` calls, including in tests and proof harnesses. The core has no I/O. |
 | `lint`, `test`, `mutants` | Clean code, passing tests, and tests that notice every mutation |
 | `tla` | TLC finds no error and takes every action |
 | `veil` | The invariants hold for unbounded state, checked by Lean's kernel |
