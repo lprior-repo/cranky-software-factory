@@ -1,8 +1,3 @@
-//! Flux checks the production `guards.rs`, not a copy.
-//!
-//! For each guard add one call that Flux must accept and one that it must reject,
-//! marked with Flux's expected-failure attribute. Make the accepted call depend on
-//! the exact result, so that a signature which stops stating it no longer passes.
 #![forbid(unsafe_code)]
 
 #[flux_rs::extern_spec]
@@ -23,7 +18,6 @@ impl<T> Option<T> {
 #[path = "../../core/src/guards.rs"]
 pub mod guards;
 
-/// Call this with a fact that Flux has to prove.
 #[flux_rs::sig(fn(bool[true]))]
 pub fn must_hold(_: bool) {}
 

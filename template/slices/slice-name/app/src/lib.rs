@@ -1,5 +1,3 @@
-//! Translates between rows of integers and the domain. No decisions live here.
-//! Field order and codes must match `tla/Export.tla`.
 #![forbid(unsafe_code)]
 
 use csf_kit::{Machine, Rng, Row};
@@ -53,7 +51,6 @@ impl Machine for Slice {
         Err("no invariant is written yet")
     }
 
-    /// Include commands that must be refused.
     fn generate(rng: &mut Rng, state: &State) -> Command {
         Command::Change(rng.edge(state.value()))
     }

@@ -1,10 +1,6 @@
-//! The one wire format shared by TLA+, Rocq and Rust: a line of integers.
-
 pub type Row = Vec<i128>;
 
-/// Longest accepted line. Longer input is rejected before it is parsed.
 pub const MAX_LINE: usize = 4096;
-/// Most fields accepted on one line.
 pub const MAX_FIELDS: usize = 64;
 
 #[must_use]

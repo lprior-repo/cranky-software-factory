@@ -1,5 +1,3 @@
-//! The storage port and its two adapters: a real file and a faulty simulated disk.
-
 use crate::rng::Rng;
 use std::{
     fs::{File, OpenOptions},
@@ -24,7 +22,6 @@ impl FileStorage {
             .create(true)
             .truncate(false)
             .open(path)?;
-        // The directory entry must be durable before the first record is acknowledged.
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             File::open(parent)?.sync_all()?;
         }
@@ -55,16 +52,13 @@ impl Storage for FileStorage {
     }
 }
 
-/// Bytes survive a crash only once synced. Unsynced bytes may tear or rot.
 #[derive(Clone, Debug, Default)]
 pub struct SimDisk {
     durable: Vec<u8>,
     pending: Vec<u8>,
-    /// The next sync fails and the caller must treat the node as crashed.
     pub fail_next_sync: bool,
 }
 
-/// What a crash did to the unsynced tail.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CrashEffect {
     pub lost: usize,

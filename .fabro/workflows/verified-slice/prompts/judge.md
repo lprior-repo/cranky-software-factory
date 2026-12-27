@@ -8,7 +8,7 @@ For each requirement, find and write down:
 - the test that would fail without it
 - the proof that covers it for all inputs
 
-A requirement with one of these missing is a defect. An id in a comment is not evidence: read the test or proof beside it.
+A requirement with one of these missing is a defect. An ID in a name alone is not evidence. Read the named check and confirm it exercises the requirement.
 
 Then judge the design:
 

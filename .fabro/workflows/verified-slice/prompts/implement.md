@@ -17,7 +17,7 @@ Write, in `slices/{{ inputs.slice }}/`. Files that exist are placeholders that f
 3. `flux/`: checks the production `core/src/guards.rs` by path. In `src/lib.rs`, every `pub fn` of `guards.rs` needs one call that Flux accepts and one call in a `should_fail` function that Flux rejects, both written as `guards::name(...)`. Make the accepted call depend on the exact value, as `must_be_two` does in the worked example, so that a contract that only says a value exists is not enough.
 4. `fuzz/`: the `machine` target, as in the worked example.
 
-Put each requirement id beside the test or proof that checks it.
+Prefix the name of each Rust test or Kani harness with the requirement IDs it checks, for example `r1_funds_are_conserved` or `r2_r6_reserve_moves_funds`. Keep both accepting and refusing examples in the named check.
 
 Work in small steps: types, `step`, tests, app, then proofs. Run the quick gates often: `csf gate {{ inputs.slice }} trace shortcuts pure lint test`. Then `dst twin`, then `conform flux verus kani`, then `mutants`.
 

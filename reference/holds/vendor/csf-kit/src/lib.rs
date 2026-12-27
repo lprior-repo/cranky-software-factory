@@ -1,9 +1,3 @@
-//! Deterministic shell for verified slices.
-//!
-//! A slice supplies one pure [`Machine`]. This crate supplies everything impure
-//! around it: write-ahead log, at-most-once sessions, a deterministic simulator,
-//! a real TCP server and an end-to-end twin that kills that server.
-
 pub mod cli;
 pub mod fuzz;
 pub mod machine;

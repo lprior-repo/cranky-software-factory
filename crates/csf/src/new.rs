@@ -1,6 +1,3 @@
-//! Scaffolds a slice, in a new project or inside an existing repository.
-//! The template is embedded, so an installed `csf` needs nothing else.
-
 use std::{
     fs::{self, File},
     io::{ErrorKind, Write},
@@ -9,7 +6,6 @@ use std::{
 
 type Files = &'static [(&'static str, &'static str)];
 
-/// Embed files by their path below a directory.
 macro_rules! embed {
     ($base:literal: $($path:literal),+ $(,)?) => {
         &[$(($path, include_str!(concat!("../../../", $base, "/", $path)))),+]
@@ -44,7 +40,6 @@ const SLICE: Files = embed!("template/slices/slice-name":
     "fuzz/fuzz_targets/machine.rs",
 );
 
-/// The kit is embedded, so the vendor check can tell an edited shell apart.
 pub const KIT: Files = embed!("crates/csf-kit":
     "src/cli.rs",
     "src/fuzz.rs",
@@ -62,10 +57,8 @@ pub const KIT: Files = embed!("crates/csf-kit":
     "Cargo.toml",
 );
 
-/// The kit is formatted upstream, so the host's rustfmt settings must not judge it.
 const KIT_RUSTFMT: &str = "disable_all_formatting = true\n";
 
-/// Names that Cargo refuses for a binary, or that hide a crate the build needs.
 const RESERVED: [&str; 8] = [
     "alloc",
     "build",
@@ -77,8 +70,6 @@ const RESERVED: [&str; 8] = [
     "std",
 ];
 
-/// Create `slices/<name>` below `root`, plus the workspace files that are missing.
-/// Existing files are never changed, so it is safe to run this again.
 pub fn slice(root: &Path, name: &str) -> Result<String, String> {
     check_name(name)?;
     let had_manifest = root.join("Cargo.toml").exists();
@@ -140,7 +131,6 @@ struct Tally {
 }
 
 impl Tally {
-    /// Create a file, or leave the one that is there. `create_new` makes that atomic.
     fn create(&mut self, path: &Path, text: &str) -> Result<(), String> {
         let explain = |e: std::io::Error| format!("{}: {e}", path.display());
         if let Some(parent) = path.parent() {
@@ -160,7 +150,6 @@ impl Tally {
     }
 }
 
-/// What the owner of an existing repository still has to add by hand.
 fn advice(root: &Path, name: &str) -> Result<String, String> {
     let read = |path: &str| fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"));
     let (manifest, ignored) = (read("Cargo.toml")?, read(".gitignore")?);
@@ -202,7 +191,6 @@ fn advice(root: &Path, name: &str) -> Result<String, String> {
     Ok(advice)
 }
 
-/// Lint lines of the template manifest that `manifest` lacks, below their headings.
 fn missing_lints(manifest: &str) -> String {
     let squash = |line: &str| line.split_whitespace().collect::<String>();
     let present: Vec<String> = manifest.lines().map(squash).collect();
@@ -230,7 +218,6 @@ mod tests {
 
     type Checked = Result<(), String>;
 
-    /// A directory that disappears when the test ends, even a failing one.
     struct Scratch(PathBuf);
 
     impl Scratch {
@@ -255,7 +242,6 @@ mod tests {
         }
     }
 
-    /// Every file below `dir`, relative to it, skipping build output.
     fn files(dir: &Path, below: &str) -> Result<Vec<String>, String> {
         let mut found = Vec::new();
         for entry in fs::read_dir(dir.join(below)).map_err(|e| e.to_string())? {

@@ -1,13 +1,5 @@
 _version = 1
 
-# Run from the root of a project that holds slices/<slice>/slice.md, committed:
-#   fabro run <path to this file> --environment local \
-#     -I slice=<name> -I reference=<this repository>/reference/holds
-# Fabro ignores an environment named in this file, so the flag is required.
-# Both inputs are required: a run without them is refused.
-#   slice      the directory below slices/
-#   reference  a finished project that authors read as an example
-
 [workflow]
 graph = "workflow.fabro"
 
@@ -15,18 +7,13 @@ graph = "workflow.fabro"
 provider = "gpu5090"
 name = "glimmer-5090"
 
-# The same model runs on both GPUs. When one queue is full, use the other.
 [run.model.fallbacks]
 "glimmer-5090" = ["gpu3090:glimmer-3090"]
 "glimmer-3090" = ["gpu5090:glimmer-5090"]
 
-# The result stays on the local branch fabro/run/<id>, and no stage pushes it.
-# `fabro run` and `fabro preflight` themselves push the current branch of the
-# directory they start in to its origin. Start from a clone that cannot push.
 [run.run_branch]
 enabled = true
 push = false
 
-# Without this, `git status` in one stage can block the checkpoint of another.
 [run.environment.env]
 GIT_OPTIONAL_LOCKS = "0"

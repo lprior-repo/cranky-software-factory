@@ -1,16 +1,5 @@
 _version = 1
 
-# Run from a clean clone or worktree of aws-inventory-v2, at the base commit:
-#   fabro run <path to this file> --environment local -I bead=aib16 \
-#     -I tracker=<dir> -I verus=<file> -I reference=<dir> -I catalog=<dir>
-# Fabro ignores an environment id named in this file, so the flag is required.
-# All inputs are required, as absolute paths: a run without them is refused.
-#   bead       the short item id
-#   tracker    the checkout where `bd` finds the tracker. Only read, never written.
-#   verus      the Verus binary this repository's proofs need
-#   reference  a finished csf project, whose Veil model authors read as an example
-#   catalog    a generated catalog/ directory. Git ignores it, so a clone has none
-
 [workflow]
 graph = "workflow.fabro"
 
@@ -18,22 +7,16 @@ graph = "workflow.fabro"
 provider = "gpu5090"
 name = "glimmer-5090"
 
-# The same model runs on both GPUs. When one queue is full, use the other.
 [run.model.fallbacks]
 "glimmer-5090" = ["gpu3090:glimmer-3090"]
 "glimmer-3090" = ["gpu5090:glimmer-5090"]
 
-# The result stays on the local branch fabro/run/<id>, and no stage pushes it.
-# `fabro run` and `fabro preflight` themselves push the current branch of the
-# directory they start in to its origin. Start from a clone that cannot push.
 [run.run_branch]
 enabled = true
 push = false
 
-# No stage may reach AWS. Preflight fails if these do not arrive.
 [run.environment.env]
 AWS_CONFIG_FILE = "/dev/null"
 AWS_SHARED_CREDENTIALS_FILE = "/dev/null"
 AWS_EC2_METADATA_DISABLED = "true"
-# Without this, `git status` in one stage can block the checkpoint of another.
 GIT_OPTIONAL_LOCKS = "0"

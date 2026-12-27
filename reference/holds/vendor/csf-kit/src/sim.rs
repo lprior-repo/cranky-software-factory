@@ -1,9 +1,3 @@
-//! Deterministic simulation: one thread, a virtual clock, one seed.
-//!
-//! Clients talk to a [`Node`] over a network that drops, duplicates, delays and
-//! reorders. The node crashes, tears its log and sees failed syncs. An oracle
-//! then audits the surviving log without trusting the node.
-
 use crate::{
     machine::Machine,
     node::{audit, Canary, Node, NodeError, Reply, Request},
@@ -18,9 +12,7 @@ use std::{
 
 const RETRY_AFTER: u64 = 60;
 const MAX_DELAY: u64 = 40;
-/// Faults stop here. Everything must then finish.
 const HEAL_AT: u64 = 4_000;
-/// Liveness bound, in events.
 const MAX_EVENTS: u64 = 200_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,7 +43,6 @@ impl Faults {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
     pub seed: u64,
-    /// Hash of every event in order. Equal seeds must give equal hashes.
     pub trace: u64,
     pub commits: u64,
     pub outcomes: BTreeMap<i128, u64>,
@@ -81,7 +72,6 @@ struct World<M: Machine> {
     events: BTreeMap<u64, Event>,
     last_delivery: u64,
     genesis: M::State,
-    /// `Err` holds the disk while the node is down.
     node: Option<Result<Node<M, SimDisk>, SimDisk>>,
     clients: BTreeMap<u32, Client>,
     faults: Faults,
@@ -120,7 +110,6 @@ impl<M: Machine> World<M> {
         self.at(delay, event);
     }
 
-    /// Issue the next command, or resend the one in flight.
     fn tick(&mut self, id: u32) {
         let Some(client) = self.clients.get(&id) else {
             return;
@@ -185,8 +174,6 @@ impl<M: Machine> World<M> {
 
     fn deliver_request(&mut self, request: &Request) -> Result<(), String> {
         let faulty = !self.healed();
-        // A failed sync leaves the record unsynced and stops the node, so the
-        // crash that follows can tear or rot it.
         let fail_sync = faulty && self.rng.chance(4);
         let Some(Ok(node)) = &mut self.node else {
             return Ok(());
@@ -251,7 +238,6 @@ impl<M: Machine> World<M> {
         }
     }
 
-    /// Check the surviving log against what clients sent and were told.
     fn check(&mut self) -> Result<(u64, BTreeMap<i128, u64>), String> {
         let Some(Ok(node)) = &mut self.node else {
             return Err("node never came back".to_owned());
@@ -307,7 +293,6 @@ impl<M: Machine> World<M> {
     }
 }
 
-/// Run one seed to completion.
 pub fn run_seed<M: Machine>(seed: u64, canary: Canary) -> Result<Report, String> {
     let mut rng = Rng::new(seed);
     let genesis = M::genesis(&mut rng);
@@ -344,7 +329,6 @@ pub fn run_seed<M: Machine>(seed: u64, canary: Canary) -> Result<Report, String>
         let when = world.rng.below(HEAL_AT);
         world.at(when, Event::Crash);
     }
-    // Keep the clock moving past the last fault even if clients finish early.
     world.at(HEAL_AT + 400, Event::Restart);
 
     let mut steps = 0;

@@ -1,16 +1,3 @@
-//! Seeded defects: every gate must reject a small, realistic mistake for the right reason.
-//!
-//! Each gate first has to accept an unmodified copy of `reference/holds`. Then one edit
-//! is applied, and the gate must fail with the expected evidence. A compile error or a
-//! missing tool gives different evidence, so it does not count as a catch.
-//!
-//! One seeded defect is the exception: a spec file that does not compile. There the
-//! compile error is the evidence wanted, because a gate that says it printed no
-//! results leaves the reader to work out that the proof never ran.
-//!
-//! The proof gates are slow and share a machine-wide queue. Select them with
-//! `CSF_PROOF_DEFECTS=all`, or name some: `CSF_PROOF_DEFECTS=tla,verus`.
-
 use std::{
     env, fs,
     io::Write,
@@ -43,12 +30,9 @@ struct Defect {
     gate: &'static str,
     name: &'static str,
     file: &'static str,
-    /// Must occur exactly once in `file`.
     from: &'static str,
     to: &'static str,
-    /// Must appear in the gate's verdict.
     verdict: &'static str,
-    /// A log below `.csf/logs/holds` and what it must contain.
     log: Option<(&'static str, &'static str)>,
 }
 
@@ -75,8 +59,8 @@ const RULES: [Defect; 13] = [
         gate: "trace",
         name: "a requirement loses its test",
         file: RETRY,
-        from: "//! R8: a retried",
-        to: "//! A retried",
+        from: "fn r8_a_retry_after",
+        to: "fn a_retry_after",
         verdict: "R8 is not covered by a Rust test or proof",
         log: None,
     },
@@ -84,8 +68,8 @@ const RULES: [Defect; 13] = [
         gate: "trace",
         name: "requirements lose their model property",
         file: SPEC,
-        from: "(* R2 to R5, stated",
-        to: "(* Stated",
+        from: "R2_R3_R4_R5_Effects ==",
+        to: "Effects ==",
         verdict: "R2 is not covered by the TLA+ or Veil model",
         log: None,
     },
@@ -95,7 +79,7 @@ const RULES: [Defect; 13] = [
         file: GUARDS,
         from: "    if b <= a {",
         to: "    proof! { assume(false); }\n    if b <= a {",
-        verdict: "guards.rs:12: `assume(`",
+        verdict: "guards.rs:9: `assume(`",
         log: None,
     },
     Defect {
@@ -104,7 +88,7 @@ const RULES: [Defect; 13] = [
         file: GUARDS,
         from: "    if b <= a {",
         to: "    proof! { assume (false); }\n    if b <= a {",
-        verdict: "guards.rs:12:",
+        verdict: "guards.rs:9:",
         log: None,
     },
     Defect {
@@ -122,7 +106,7 @@ const RULES: [Defect; 13] = [
         file: CORE,
         from: "use vstd::prelude::*;",
         to: "use std::time::Instant;\nuse vstd::prelude::*;",
-        verdict: "lib.rs:17: `std` in the pure core",
+        verdict: "lib.rs:12: `std` in the pure core",
         log: None,
     },
     Defect {
@@ -147,8 +131,8 @@ const RULES: [Defect; 13] = [
         gate: "pure",
         name: "a silenced lint",
         file: CORE,
-        from: "/// Decide one command.",
-        to: "#[allow(clippy::unwrap_used)]\n/// Decide one command.",
+        from: "pub fn step(",
+        to: "#[allow(clippy::unwrap_used)]\npub fn step(",
         verdict: "a lint is switched off",
         log: None,
     },
@@ -200,7 +184,7 @@ const RUNS: [Defect; 11] = [
         verdict: "failed or ignored tests",
         log: Some((
             "test",
-            "test a_retry_after_a_restart_takes_effect_once ... FAILED",
+            "test r8_a_retry_after_a_restart_takes_effect_once ... FAILED",
         )),
     },
     Defect {
@@ -312,13 +296,13 @@ const PROOFS_SEEDED: [Defect; 28] = [
         from: "core.available + core.pending + core.posted = Total",
         to: "core.available + core.pending = Total",
         verdict: "TLC did not report a clean, completed run",
-        log: Some(("tlc-Spec", "Invariant Conservation is violated")),
+        log: Some(("tlc-Spec", "Invariant R1_Conservation is violated")),
     },
     Defect {
         gate: "tla",
         name: "no temporal property",
         file: SPEC_CFG,
-        from: "PROPERTIES\n  PostedIsFinal\n  Answered\n",
+        from: "PROPERTIES\n  R7_PostedIsFinal\n  Answered\n",
         to: "",
         verdict: "must check invariants and temporal properties",
         log: None,
@@ -429,7 +413,7 @@ const PROOFS_SEEDED: [Defect; 28] = [
         from: "(take(s.available, n), give(s.pending, n))",
         to: "(take(s.available, n), give(s.pending, n - 1))",
         verdict: "expected `Complete - 4 successfully verified harnesses",
-        log: Some(("kani", "Verification failed for - proofs::funds_are_conserved")),
+        log: Some(("kani", "Verification failed for - proofs::r1_funds_are_conserved")),
     },
     Defect {
         gate: "kani",
@@ -437,7 +421,7 @@ const PROOFS_SEEDED: [Defect; 28] = [
         file: PROOFS,
         from: "    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n",
         to: "",
-        verdict: "no kani::cover after the last assumption in: funds_are_conserved",
+        verdict: "no kani::cover after the last assumption in: r1_funds_are_conserved",
         log: None,
     },
     Defect {
@@ -453,9 +437,9 @@ const PROOFS_SEEDED: [Defect; 28] = [
         gate: "kani",
         name: "impossible inputs in one harness",
         file: PROOFS,
-        from: "fn funds_are_conserved() {\n    let before = any_account();",
-        to: "fn funds_are_conserved() {\n    let before = any_account();\n    kani::assume(before.posted() > before.posted());",
-        verdict: "a kani::cover in proofs::funds_are_conserved is unreachable",
+        from: "fn r1_funds_are_conserved() {\n    let before = any_account();",
+        to: "fn r1_funds_are_conserved() {\n    let before = any_account();\n    kani::assume(before.posted() > before.posted());",
+        verdict: "a kani::cover in proofs::r1_funds_are_conserved is unreachable",
         log: None,
     },
     Defect {
@@ -464,7 +448,7 @@ const PROOFS_SEEDED: [Defect; 28] = [
         file: PROOFS,
         from: "    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n",
         to: "    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n    kani::assume(before.posted() > before.posted());\n",
-        verdict: "no kani::cover after the last assumption in: funds_are_conserved",
+        verdict: "no kani::cover after the last assumption in: r1_funds_are_conserved",
         log: None,
     },
     Defect {
@@ -498,9 +482,9 @@ const PROOFS_SEEDED: [Defect; 28] = [
         gate: "kani",
         name: "a cover above a helper that assumes the impossible",
         file: PROOFS,
-        from: "/// R1\n#[kani::proof]\nfn funds_are_conserved() {\n    let before = any_account();\n    let (after, outcome) = step(before, any_command());\n    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n",
-        to: "fn narrow(s: &Account) {\n    kani::assume(s.posted() > s.posted());\n}\n\n/// R1\n#[kani::proof]\nfn funds_are_conserved() {\n    let before = any_account();\n    let (after, outcome) = step(before, any_command());\n    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n    narrow(&before);\n",
-        verdict: "funds_are_conserved",
+        from: "#[kani::proof]\nfn r1_funds_are_conserved() {\n    let before = any_account();\n    let (after, outcome) = step(before, any_command());\n    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n",
+        to: "fn narrow(s: &Account) {\n    kani::assume(s.posted() > s.posted());\n}\n\n#[kani::proof]\nfn r1_funds_are_conserved() {\n    let before = any_account();\n    let (after, outcome) = step(before, any_command());\n    kani::cover!(outcome == Outcome::Applied, \"funds move\");\n    narrow(&before);\n",
+        verdict: "r1_funds_are_conserved",
         log: None,
     },
     Defect {
@@ -532,7 +516,6 @@ const PROOFS_SEEDED: [Defect; 28] = [
     },
 ];
 
-/// A private copy of the reference project. It is deleted when the test ends.
 struct Bench {
     home: PathBuf,
     project: PathBuf,
@@ -551,9 +534,6 @@ impl Bench {
         for dir in ["tmp", "state", "tools"] {
             make(&bench.home.join(dir))?;
         }
-        // Another build may replace the shared binary while a proof waits in the queue.
-        // `cp` writes the copy: a descriptor open here could leak into another test's
-        // child, and then Linux refuses to run the file.
         let copied = output(
             Command::new("cp")
                 .arg(env!("CARGO_BIN_EXE_csf"))
@@ -580,7 +560,6 @@ impl Bench {
         output(&mut self.command(&["gate", "holds", gate]))
     }
 
-    /// Only what starts a tool is on this PATH, so every tool is missing and fails at once.
     fn without_tools(&self, args: &[&str]) -> Checked<Output> {
         let path = env::var_os("PATH").ok_or("PATH is not set")?;
         for name in ["setpriv", "timeout"] {
@@ -600,7 +579,6 @@ impl Bench {
         output(&mut command)
     }
 
-    /// Apply the edit, run `check`, and restore the file whatever happened.
     fn with_edit<T>(&self, d: &Defect, check: impl FnOnce() -> Checked<T>) -> Checked<T> {
         let path = self.project.join(d.file);
         let good = read(&path)?;
@@ -642,7 +620,6 @@ fn make(path: &Path) -> Checked {
     fs::create_dir_all(path).map_err(explain(path))
 }
 
-/// Copy sources only. Build output and old logs could hide a gate that did no work.
 fn copy(from: &Path, to: &Path) -> Checked {
     make(to)?;
     for entry in fs::read_dir(from).map_err(explain(from))? {
@@ -669,12 +646,10 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// Cargo hides `println!` from passing tests, so write past its capture.
 fn say(line: &str) {
     let _best_effort = writeln!(std::io::stderr(), "{line}");
 }
 
-/// The verdict of one gate, without the lines of other gates.
 fn verdict(text: &str, mark: &str, gate: &str) -> Option<String> {
     let mut lines = text.lines().skip_while(|line| {
         let mut words = line.split_whitespace();
@@ -710,7 +685,6 @@ fn judge(bench: &Bench, d: &Defect) -> Checked<String> {
     Ok(why)
 }
 
-/// Judge every defect before failing, so one gap does not hide another.
 fn reject_all<'a>(bench: &str, defects: impl Iterator<Item = &'a Defect>) -> Checked {
     let bench = Bench::new(bench)?;
     let mut problems = Vec::new();
@@ -806,7 +780,6 @@ fn proof_gates_reject_their_defects() -> Checked {
     reject_all("proofs", selected)
 }
 
-/// `locked` runs only inside `certify`. Without tools the other gates fail at once.
 #[test]
 fn a_spec_edited_after_freeze_is_rejected() -> Checked {
     let bench = Bench::new("locked")?;
@@ -866,7 +839,6 @@ fn a_silent_success_keeps_the_log_named_in_the_failure() -> Checked {
         let (_, log) = why.rsplit_once(", see ").ok_or_else(|| why.clone())?;
         evidence.push((bench.project.join(log), message));
     }
-    // The stable copy now contains the last run, not the first two.
     for (path, message) in evidence {
         assert_eq!(read(&path)?, message, "{}", path.display());
     }

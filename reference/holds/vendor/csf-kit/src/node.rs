@@ -1,21 +1,12 @@
-//! A crash-safe, at-most-once server around one [`Machine`]. No clocks, no sockets.
-//!
-//! Order of effects for a new request: decide, append, sync, apply, reply.
-//! `tla/Session.tla` models this protocol.
-
 use crate::{machine::Machine, row::Row, storage::Storage, wal};
 use std::{collections::BTreeMap, io};
 
-/// Deliberate bugs. The simulator must catch every one of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Canary {
     #[default]
     None,
-    /// Re-executes a retried request.
     NoDedupe,
-    /// Replies before the record is durable.
     ReplyBeforeSync,
-    /// Trusts torn or rotten records at recovery.
     SkipChecksum,
 }
 
@@ -30,7 +21,6 @@ impl Canary {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub client: u32,
-    /// Starts at 1 and grows by 1. A client has one request in flight.
     pub seq: u64,
     pub cmd: Row,
 }
@@ -42,7 +32,6 @@ pub struct Reply {
     pub outcome: i128,
 }
 
-/// One committed command, exactly as it sits in the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub client: u32,
@@ -73,9 +62,7 @@ impl Entry {
 
 #[derive(Debug)]
 pub enum NodeError {
-    /// Storage failed. The caller must stop the node and recover from the log.
     Storage(io::Error),
-    /// The log holds a record this machine cannot have written.
     CorruptLog(&'static str),
 }
 
@@ -99,7 +86,6 @@ impl std::error::Error for NodeError {}
 pub struct Node<M: Machine, S: Storage> {
     genesis: M::State,
     state: M::State,
-    /// Last committed request per client, with its outcome.
     sessions: BTreeMap<u32, (u64, i128)>,
     storage: S,
     last_sum: u64,
@@ -108,14 +94,12 @@ pub struct Node<M: Machine, S: Storage> {
 }
 
 impl<M: Machine, S: Storage> Node<M, S> {
-    /// Recover from storage, or start a new log at `genesis` when it is empty.
     pub fn open(mut storage: S, genesis: &M::State, canary: Canary) -> Result<Self, NodeError> {
         let bytes = storage.read_all()?;
         let log = wal::recover(&bytes, canary != Canary::SkipChecksum);
         if log.valid_len < bytes.len() {
             storage.truncate(log.valid_len as u64)?;
         } else {
-            // A record may have been read from a cache without being durable yet.
             storage.sync()?;
         }
         let mut node = Self {
@@ -163,7 +147,6 @@ impl<M: Machine, S: Storage> Node<M, S> {
         self.commits += 1;
     }
 
-    /// `Ok(None)` means the request is stale, out of order or malformed, and is dropped.
     pub fn handle(&mut self, request: &Request) -> Result<Option<Reply>, NodeError> {
         let (last, outcome) = self
             .sessions
@@ -226,7 +209,6 @@ impl<M: Machine, S: Storage> Node<M, S> {
     }
 }
 
-/// Read a log as an auditor would, without trusting the node.
 pub fn audit<M: Machine>(bytes: &[u8]) -> Result<(M::State, Vec<Entry>), NodeError> {
     let log = wal::recover(bytes, true);
     let (first, rest) = log

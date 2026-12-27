@@ -1,5 +1,3 @@
-//! The real server: TCP, threads and a file. Fail-stop on any storage error.
-
 use crate::{
     machine::Machine,
     node::{Canary, Node, Request},
@@ -25,10 +23,8 @@ const IDLE: Duration = Duration::from_secs(30);
 
 type Shared<M> = Arc<Mutex<Node<M, FileStorage>>>;
 
-/// `0` asks for the state. Anything else is `client seq cmd...`.
 fn answer<M: Machine>(node: &Shared<M>, line: &str) -> Option<Row> {
     let fields = row::parse(line)?;
-    // A poisoned lock means a thread died mid-update. Recover from the log instead.
     let Ok(mut node) = node.lock() else {
         std::process::exit(70)
     };
@@ -64,7 +60,6 @@ fn serve_one<M: Machine>(node: &Shared<M>, stream: TcpStream) -> io::Result<()> 
         if read == 0 || !line.ends_with('\n') {
             return Ok(());
         }
-        // Bad input closes the connection. It never reaches the log.
         let Some(reply) = answer(node, line.trim_end()) else {
             return Ok(());
         };
@@ -72,7 +67,6 @@ fn serve_one<M: Machine>(node: &Shared<M>, stream: TcpStream) -> io::Result<()> 
     }
 }
 
-/// Serve until killed. Prints `listening PORT` once ready.
 pub fn serve<M: Machine>(dir: &Path, port: u16, seed: u64) -> io::Result<()>
 where
     M::State: Send,
@@ -94,7 +88,6 @@ where
         }
         let (node, live) = (Arc::clone(&node), Arc::clone(&live));
         thread::spawn(move || {
-            // A broken connection is the client's problem: it reconnects and retries.
             let _closed = serve_one::<M>(&node, stream);
             live.fetch_sub(1, Ordering::SeqCst);
         });

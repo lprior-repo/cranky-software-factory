@@ -1,5 +1,3 @@
-//! One function per gate. Every gate fails unless its tool proves it did work.
-
 use crate::{
     lean,
     lock::{self, Lock},
@@ -15,7 +13,6 @@ use std::{
 };
 
 pub const MINUTE: u64 = 60;
-/// Proof tools share one machine-wide queue, so their limits include waiting.
 pub const PROOF_LIMIT: u64 = 90 * MINUTE;
 const SIM_SEEDS: &str = "2000";
 const FUZZ_SECONDS: &str = "-max_total_time=60";
@@ -27,7 +24,6 @@ pub struct Slice {
     pub dir: PathBuf,
 }
 
-/// One check of a subject `T`: a standalone slice, or a change to an existing repo.
 pub struct Gate<T> {
     pub name: &'static str,
     pub proves: &'static str,
@@ -43,7 +39,6 @@ const FROZEN: [&str; 6] = [
     "veil/Model.lean",
 ];
 
-/// Cheapest first, so an agent hears about simple mistakes before slow proofs start.
 pub const GATES: [Gate<Slice>; 15] = [
     Gate {
         name: "kit",
@@ -122,14 +117,12 @@ pub const GATES: [Gate<Slice>; 15] = [
     },
 ];
 
-/// Fuzzing is timed, so it runs apart from the exact gates.
 pub const FUZZ: Gate<Slice> = Gate {
     name: "fuzz",
     proves: "coverage-guided fuzzing finds no crash",
     run: fuzz,
 };
 
-/// Gates that judge the specification before any Rust exists.
 pub const SPEC: [&str; 2] = ["veil", "tla"];
 
 impl Slice {
@@ -165,7 +158,6 @@ impl Slice {
         Ok(found)
     }
 
-    /// Build the slice's binary once and return its path.
     fn binary(&self) -> Result<String, String> {
         let app = self.package("app");
         let built = self.exec(
@@ -213,7 +205,6 @@ pub fn succeeded(output: &Output, what: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{what} failed, see {}", output.failure_log().display()))
 }
 
-/// Combine the exit status with the evidence in the text. Both must be good.
 pub fn judge(output: &Output, what: &str, verdict: Verdict) -> Verdict {
     let verdict = verdict.map_err(|why| format!("{why}, see {}", output.failure_log().display()));
     verdict.and_then(|proof| succeeded(output, what).map(|()| proof))
@@ -235,10 +226,6 @@ pub fn text_of(sources: &[Source]) -> String {
         .join("\n")
 }
 
-/// `rustfmt` may reflow the vendored kit, but it cannot change its meaning,
-/// so canonicalize both sides with `rustfmt --edition 2021` and compare
-/// byte for byte. No separate checksum file is needed: the kit is embedded
-/// in this binary.
 fn canonical(bytes: &[u8], label: &str) -> Result<Vec<u8>, String> {
     let dir = env::temp_dir().join(format!("csf-kit-{label}-{}", std::process::id()));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -262,8 +249,6 @@ fn canonical(bytes: &[u8], label: &str) -> Result<Vec<u8>, String> {
     Ok(text)
 }
 
-/// The shell that runs a slice must be the one `csf` embeds. Without this a
-/// slice can print the simulator and twin counters itself and be accepted.
 fn kit(s: &Slice) -> Verdict {
     let mut problems = Vec::new();
     let manifest = s.root.join("Cargo.toml");
@@ -296,7 +281,6 @@ fn kit(s: &Slice) -> Verdict {
             Err(_) => problems.push(format!("vendor/csf-kit/{path} is missing")),
         }
     }
-    // A `Cargo.toml` is not Rust, so it is compared byte for byte.
     for (path, text) in new::KIT {
         if path.ends_with(".rs") {
             continue;
@@ -350,18 +334,18 @@ fn trace(s: &Slice) -> Verdict {
     let spec = s.read("slice.md")?;
     let wanted = rules::requirements(&spec)?;
     let model = [s.sources("tla")?, s.sources("veil")?]
-        .map(|v| text_of(&v))
-        .join("\n");
+        .into_iter()
+        .flatten()
+        .filter(|source| source.path.ends_with(".tla") || source.path.ends_with(".lean"))
+        .collect::<Vec<_>>();
     let tests = [s.sources("core")?, s.sources("app")?]
         .map(|v| text_of(&v))
         .join("\n");
-    // The code the proof gates judge: core and app sources without their
-    // test items. A helper defined only in a test is not verified.
     let verified = [s.sources("core/src")?, s.sources("app/src")?]
         .map(|v| text_of(&v))
         .join("\n");
     none(
-        rules::untraced(&wanted, &model, &spec, &tests, &verified),
+        rules::untraced(&wanted, &text_of(&model), &spec, &tests, &verified),
         &format!("{} requirements traced", wanted.len()),
     )
 }
@@ -425,9 +409,6 @@ fn test(s: &Slice) -> Verdict {
     judge(&out, "cargo test", parse::tests(&out.text))
 }
 
-/// The `sim` header must name this slice and the seed range, and the run
-/// must reach more than one outcome. A canned report can print counters but
-/// cannot know the machine's name from the flag it was given.
 fn sim_header(s: &Slice, text: &str) -> Result<(), String> {
     let expected = format!("sim machine={} from=0 seeds={SIM_SEEDS} ", s.name);
     if !text.lines().any(|line| line.starts_with(&expected)) {
@@ -523,8 +504,6 @@ fn twin(s: &Slice) -> Verdict {
 
 fn veil(s: &Slice) -> Verdict {
     let text = s.read("veil/Model.lean")?;
-    // A model that can print its own verdict, or that opens the kernel, is not
-    // evidence even when Veil's output looks right.
     none(lean::model(&text), "veil/Model.lean is a Veil model")?;
     let model = absolute(&s.dir.join("veil/Model.lean"))?;
     let home = veil_home(&text)?;
@@ -532,15 +511,12 @@ fn veil(s: &Slice) -> Verdict {
     judge(&out, "veil", parse::veil(&out.text))
 }
 
-/// Where Veil is installed. The model itself must ask for kernel-checked
-/// proofs; `lean::model` is what judges that, so this only resolves the path.
 pub fn veil_home(_model: &str) -> Result<PathBuf, String> {
     let home = env::var("VEIL_HOME")
         .or_else(|_| env::var("HOME").map(|h| format!("{h}/.local/share/veil")));
     home.map(PathBuf::from).map_err(|e| e.to_string())
 }
 
-/// Verus leaves a compiled library in its working directory, so keep it out of the sources.
 pub fn scratch(root: &Path) -> Result<PathBuf, String> {
     let dir = root.join(".csf/verus");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -556,7 +532,6 @@ pub fn absolute(path: &Path) -> Result<String, String> {
 fn tlc(s: &Slice, module: &str) -> Result<Output, String> {
     let states = absolute(&s.root)? + "/.csf/tlc-" + module;
     let config = format!("{module}.cfg");
-    // One worker keeps printed tuples whole.
     let argv = [
         "tlc",
         "-workers",
@@ -653,7 +628,6 @@ fn flux(s: &Slice) -> Verdict {
     if !canary.is_empty() {
         return Err(canary.join("; "));
     }
-    // A fresh target directory: a cached success prints nothing and proves nothing.
     let target = absolute(&s.root)? + "/.csf/flux-target";
     if Path::new(&target).exists() {
         fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
@@ -731,7 +705,6 @@ fn mutants(s: &Slice) -> Verdict {
         "--colors",
         "never",
         "--no-shuffle",
-        // Kani harnesses are not compiled by `cargo test`. The Kani gate runs them.
         "--exclude",
         "**/proofs.rs",
     ];
@@ -783,7 +756,6 @@ pub fn freeze(s: &Slice) -> Verdict {
     lock::freeze(&lock(s))
 }
 
-/// The approved specification must be the one the Rust was judged against.
 pub fn locked(s: &Slice) -> Verdict {
     lock::check(&lock(s))
 }

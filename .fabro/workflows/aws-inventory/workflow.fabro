@@ -1,19 +1,9 @@
-// One tracker item of AWS inventory v2 to a verified change.
-//
-// The same loop as verified-slice, for a repository that keeps its proofs beside
-// its crates. Only `certify` leads to exit, and only when `csf repo certify` exits
-// 0. Reviewers can send work back but cannot pass it. Running out of max_visits
-// fails the run. Nothing here pushes, calls AWS or writes to the tracker.
-//
-// Each gate hands the next one the git trees it accepted, through the run context.
 digraph AwsInventory {
     graph [
         goal="Finish AWS inventory v2 item {{ inputs.bead }} (.csf/brief/{{ inputs.bead }}.md) as a verified change that passes: csf repo certify {{ inputs.bead }}",
         rankdir=LR,
         default_fidelity="compact",
-        // Proof commands wait in a machine-wide queue and the GPUs are shared.
         stall_timeout="6h",
-        // The same gate may fail many times on the way. max_visits bounds the loops.
         loop_restart_signature_limit=100,
         max_node_visits=60,
         model_stylesheet="
@@ -58,7 +48,6 @@ test -z \"$(git status --porcelain)\" || { git status --short | head; miss 'a cl
 exit $bad"
     ]
 
-    // The brief comes from the tracker, so no model has to guess what the item says.
     brief [
         label="Read Brief from Tracker",
         shape=parallelogram,
@@ -141,7 +130,6 @@ echo '{\"context_updates\":{\"spec_verdict\":\"pending\",\"spec_seal\":\"'\"$BAS
         prompt="@prompts/fix-spec.md"
     ]
 
-    // truncate: the reviewer sees the files, not the author's account of them.
     review_spec [
         label="Independent Spec Review",
         class="review",
@@ -154,7 +142,6 @@ echo '{\"context_updates\":{\"spec_verdict\":\"pending\",\"spec_seal\":\"'\"$BAS
         prompt="@prompts/review-spec.md"
     ]
 
-    // Reviewers can write. Whatever they touched is put back to what the gate accepted.
     restore_spec [
         label="Restore Reviewed Spec",
         shape=parallelogram,
@@ -262,7 +249,6 @@ git read-tree --reset -u \"$2\"
 echo \"restored $2\""
     ]
 
-    // Fails closed: only an explicit `satisfied` from both goes forward.
     tally [
         label="Tally Verdicts",
         shape=parallelogram,
@@ -290,7 +276,6 @@ print(json.dumps({'context_updates': {'review_verdict': overall}}))
 "
     ]
 
-    // `verify` accepted this exact tree, so its seals hold here too.
     certify [
         label="csf repo certify",
         shape=parallelogram,
@@ -307,8 +292,6 @@ test \"$(git write-tree)\" = \"$2\" || { echo 'the reviewed tree changed'; exit 
 CSF_BASE=$1 VERUS_BIN={{ inputs.verus }} csf repo certify {{ inputs.bead }} 2>&1"
     ]
 
-    // A full GPU queue fails a model call at once, and Fabro does not retry the node.
-    // So a failed agent waits and starts again. It never moves work forward.
     wait_write_spec  [label="Wait for GPU", shape=insulator, duration="5m"]
     wait_fix_spec    [label="Wait for GPU", shape=insulator, duration="5m"]
     wait_review_spec [label="Wait for GPU", shape=insulator, duration="5m"]

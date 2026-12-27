@@ -1,8 +1,3 @@
-//! Write-ahead log framing. Pure: bytes in, records out.
-//!
-//! Record: `len: u32 LE | sum: u64 LE | payload`. Each sum covers the previous
-//! sum, the length and the payload, so a record is valid only in its own place.
-
 use crate::row::{self, Row};
 
 pub const SEED: u64 = 0xcbf2_9ce4_8422_2325;
@@ -20,12 +15,10 @@ fn checksum(previous: u64, len: u32, payload: &[u8]) -> u64 {
         fnv(fnv(SEED, &previous.to_le_bytes()), &len.to_le_bytes()),
         payload,
     );
-    // FNV mixes low bits poorly into high ones, so finish with an avalanche.
     let a = (hash ^ (hash >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
     a ^ (a >> 33)
 }
 
-/// `None` when the row is too long to be read back.
 #[must_use]
 pub fn encode(previous: u64, record: &[i128]) -> Option<(Vec<u8>, u64)> {
     let text = row::print(record);
@@ -44,7 +37,6 @@ pub fn encode(previous: u64, record: &[i128]) -> Option<(Vec<u8>, u64)> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recovered {
     pub records: Vec<Row>,
-    /// Bytes covered by valid records. Anything after this is a torn tail.
     pub valid_len: usize,
     pub last_sum: u64,
 }
@@ -61,8 +53,6 @@ fn read_one(previous: u64, bytes: &[u8], verify: bool) -> Option<(Row, usize, u6
     Some((record, end, sum))
 }
 
-/// Read the longest valid prefix. `verify = false` exists only so the simulator
-/// can prove that it notices a missing checksum.
 #[must_use]
 pub fn recover(bytes: &[u8], verify: bool) -> Recovered {
     let mut out = Recovered {
@@ -70,7 +60,6 @@ pub fn recover(bytes: &[u8], verify: bool) -> Recovered {
         valid_len: 0,
         last_sum: SEED,
     };
-    // Every record consumes at least HEADER bytes, so this terminates.
     while let Some((record, used, sum)) = bytes
         .get(out.valid_len..)
         .and_then(|rest| read_one(out.last_sum, rest, verify))

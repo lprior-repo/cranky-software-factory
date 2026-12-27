@@ -1,6 +1,5 @@
 _version = 1
 
-# Local-only Fabro server. Model traffic goes only to the two GPU servers on this machine.
 [server.listen]
 type = "tcp"
 address = "127.0.0.1:32276"
@@ -41,7 +40,6 @@ id = "local"
 provider = "gpu5090"
 name = "glimmer-5090"
 
-# RTX 5090: basalt.service, 8 slots, 128K context.
 [llm.providers.gpu5090]
 display_name = "RTX 5090 (basalt)"
 base_url = "http://127.0.0.1:11000/v1"
@@ -59,7 +57,6 @@ protocol_options = { reasoning_effort_levels = true }
 small_default = true
 probe = true
 
-# RTX 3090: glimmer-3090.service, 4 slots, 128K context.
 [llm.providers.gpu3090]
 display_name = "RTX 3090 (ninfer)"
 base_url = "http://127.0.0.1:11001/v1"

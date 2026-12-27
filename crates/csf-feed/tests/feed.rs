@@ -1,6 +1,3 @@
-//! Drives the real program against a fake `bd`, a fake `fabro`, and real `git` on throwaway
-//! repositories behind a wrapper that logs every call and refuses to push.
-
 use std::{
     error::Error,
     fs,
@@ -223,7 +220,6 @@ fn a_success_becomes_a_local_branch_and_nothing_is_pushed() -> Outcome {
     );
     assert!(w.read("log").contains(&inputs));
     assert_eq!(sh(&w.0, "git -C remote for-each-ref")?, before);
-    // Released by hand but not yet reviewed: the branch keeps it from being redone.
     w.put("items/p-a", "open||task|First\n")?;
     assert!(w.feed("once")?.status.success());
     assert_eq!(w.launches(), 1);
@@ -286,7 +282,6 @@ fn a_restart_finds_a_run_whose_id_was_never_saved() -> Outcome {
     let first = w.daemon()?;
     w.until("run R1 for p-a: running")?;
     kill(first)?;
-    // Put the state back to the moment before the launch returned.
     let saved = w.read("state/state.json");
     let earlier = saved.replace("\"stage\": \"running\"", "\"stage\": \"launching\"");
     assert_ne!(saved, earlier);
@@ -328,7 +323,6 @@ fn a_released_item_that_unblocks_the_most_goes_first() -> Outcome {
         Ok(String::from_utf8(w.feed("plan")?.stdout)?)
     };
     assert!(next(&w)?.contains("next     p-a"));
-    // Its former owner hands it back: open, with an empty assignee.
     w.put("items/p-z", "open||task|Long chain\n")?;
     assert!(next(&w)?.contains("next     p-z"));
     let config = w.read("feed.toml");

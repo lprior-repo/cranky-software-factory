@@ -1,16 +1,11 @@
-//! Pure readers of tool output. Each one demands positive evidence:
-//! silence, truncated output and zero counts are all failures.
-
 pub type Verdict = Result<String, String>;
 
-/// A wrapper may announce its scratch directory before the tool gets a seat.
 pub fn silent(text: &str) -> bool {
     text.lines()
         .map(str::trim)
         .all(|line| line.is_empty() || line.starts_with("Scratch evidence:"))
 }
 
-/// The integer that directly follows `label`.
 pub fn number_after(text: &str, label: &str) -> Option<u64> {
     let rest = text.split_once(label)?.1.trim_start();
     let digits: String = rest
@@ -20,7 +15,6 @@ pub fn number_after(text: &str, label: &str) -> Option<u64> {
     digits.replace(',', "").parse().ok()
 }
 
-/// The integer that directly precedes `label`, e.g. `12 verified`.
 pub fn number_before(text: &str, label: &str) -> Option<u64> {
     let before = text.split_once(label)?.0;
     let digits: Vec<char> = before
@@ -41,7 +35,6 @@ fn positive(count: Option<u64>, what: &str) -> Result<u64, String> {
     }
 }
 
-/// TLC must finish, visit states, and take every action at least once.
 pub fn tlc(text: &str) -> Verdict {
     if !text.contains("Model checking completed. No error has been found.") {
         return Err("TLC did not report a clean, completed run".to_owned());
@@ -68,8 +61,6 @@ pub fn tlc(text: &str) -> Verdict {
     ))
 }
 
-/// Action lines look like `<Commit line 60, col 1 to line 60, col 6 of module Spec>: 3:9`.
-/// Variables print one number, actions print `distinct:taken`.
 fn tlc_actions(text: &str) -> Vec<(String, u64)> {
     text.lines()
         .filter_map(|line| {
@@ -81,15 +72,10 @@ fn tlc_actions(text: &str) -> Vec<(String, u64)> {
         .collect()
 }
 
-/// Verus prints `verification results:: N verified, M errors`.
 pub fn verus(text: &str) -> Verdict {
     let Some((_, results)) = text.split_once("verification results::") else {
-        // A source that does not compile prints rustc errors and no results,
-        // and naming one turns "no results" into something to act on.
         return match compile_errors(text) {
             Some(why) => Err(why),
-            // An empty log is a different problem from a log whose results are
-            // missing, and the reader can only tell if the verdict says which.
             None if silent(text) => Err("Verus printed nothing".to_owned()),
             None => Err("Verus printed no results".to_owned()),
         };
@@ -102,10 +88,7 @@ pub fn verus(text: &str) -> Verdict {
         .map(|n| format!("{n} functions verified"))
 }
 
-/// The message of a rustc error line, in either form it prints: `error: no
-/// method` or `error[E0599]: no method`. A warning is not an error.
 fn error_message(line: &str) -> Option<&str> {
-    // rustc and cargo both repeat the count of earlier errors.
     if line.starts_with("error: aborting due to") || line.starts_with("error: could not compile") {
         return None;
     }
@@ -115,14 +98,9 @@ fn error_message(line: &str) -> Option<&str> {
     (named && !message.is_empty()).then_some(message)
 }
 
-/// The first rustc error in a log, where it is, and how many there were. Verus
-/// runs the compiler first, so a proof file that does not build never reports
-/// results.
 fn compile_errors(text: &str) -> Option<String> {
     let mut lines = text.lines().map(str::trim);
     let first = lines.find_map(error_message)?;
-    // Only the arrow immediately under this error belongs to it. A warning
-    // below a locationless error can have an arrow of its own.
     let place = lines
         .clone()
         .next()
@@ -138,8 +116,6 @@ fn compile_errors(text: &str) -> Option<String> {
     }
 }
 
-/// Every harness must have run and reached a cover of its own. One without a cover
-/// may assume something impossible, and then it proves nothing.
 pub fn kani(text: &str, harnesses: usize) -> Verdict {
     let wanted = format!(
         "Complete - {harnesses} successfully verified harnesses, 0 failures, {harnesses} total."
@@ -173,7 +149,6 @@ pub fn kani(text: &str, harnesses: usize) -> Verdict {
     Ok(format!("{harnesses} harnesses, {total} covers reached"))
 }
 
-/// The harness that a report is about, with its covers reached and declared.
 fn covers(report: &str) -> (&str, u64, u64) {
     let name = report.split_once("...").map_or(report, |(name, _)| name);
     let (hit, all) = report
@@ -188,10 +163,6 @@ fn covers(report: &str) -> (&str, u64, u64) {
     (name, hit, all)
 }
 
-/// Veil prints one tick per proof goal, under two fixed headers: the
-/// initial state first, then one indented block per action. A ticked line
-/// anywhere else, a missing section, or an action with no properties is a
-/// log that Veil did not print, however many ticks it carries.
 pub fn veil(text: &str) -> Verdict {
     if text.contains("Trusting SMT solver") {
         return Err("Veil trusted the solver: set veil.smt.trust to false".to_owned());
@@ -217,7 +188,7 @@ pub fn veil(text: &str) -> Verdict {
         }
         Some(())
     };
-    let mut phase = 0; // 0 before the headers, 1 initial state, 2 actions
+    let mut phase = 0;
     let mut initial = 0u64;
     let mut actions = 0u64;
     let mut in_action = false;
@@ -284,13 +255,6 @@ pub fn veil(text: &str) -> Verdict {
     ))
 }
 
-/// Flux prints one summary per crate it checks, in the form
-/// `summary. N functions processed: C checked; T trusted; I ignored.
-/// K constraints solved. Finished in D`, wrapped in ANSI bold/grey codes
-/// when colour is on. The last summary is the crate under judgment, so it
-/// must show real work: at least one function checked, none ignored, and
-/// the counts adding up. Every summary must at least parse and add up, so
-/// a pasted or truncated line cannot stand in for a run.
 pub fn flux_summary(text: &str) -> Verdict {
     let mut summaries = Vec::new();
     for line in strip_ansi(text).lines() {
@@ -368,8 +332,6 @@ fn parse_count(token: &str) -> Option<u64> {
     token.parse().ok()
 }
 
-/// The durations Flux's `fmt_duration` prints: `123ns`, `1.23µs`, `1.23ms`,
-/// `1.23s`, or compounds such as `1m 2s`, `1h 2m 3s`, `1d 2h 3m 4s`.
 fn flux_duration(duration: &str) -> bool {
     let parts: Vec<&str> = duration.split(' ').collect();
     if parts.is_empty() || parts.len() > 4 {
@@ -418,7 +380,6 @@ fn decimal(value: &str) -> bool {
         && (fraction.is_empty() || fraction.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Remove ANSI escape sequences, so a coloured log parses like a plain one.
 fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
@@ -438,7 +399,6 @@ fn strip_ansi(text: &str) -> String {
     out
 }
 
-/// `running 7 tests`, or `running 1 test` for a single test.
 fn header_count(line: &str) -> Option<u64> {
     let rest = line.trim_end().strip_prefix("running ")?;
     let count = rest
@@ -447,10 +407,6 @@ fn header_count(line: &str) -> Option<u64> {
     parse_count(count)
 }
 
-/// Sum the passing tests, refuse ignored ones. A `test result:` line is
-/// evidence only inside a `running N tests` block and only when the
-/// `test ... ok` lines above it number exactly what it claims, so a
-/// pasted result line cannot stand in for a run.
 pub fn tests(text: &str) -> Verdict {
     let mut total: u64 = 0;
     let mut in_block = false;
@@ -511,7 +467,6 @@ pub fn tests(text: &str) -> Verdict {
     positive(Some(total), "tests").map(|n| format!("{n} tests passed"))
 }
 
-/// `key=value` counters, as printed by the kit.
 pub fn counter(text: &str, key: &str) -> Option<u64> {
     text.split_whitespace()
         .find_map(|w| w.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
@@ -524,7 +479,6 @@ pub fn counters(text: &str, keys: &[&str]) -> Verdict {
         .map(|all| all.join(" "))
 }
 
-/// One exported transition: `state cmd` in, `next outcome` out.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Transition {
     pub input: String,
@@ -532,7 +486,6 @@ pub struct Transition {
     pub expected: String,
 }
 
-/// Read `<<"CSF", <<s..>>, <<c..>>, <<n..>>, outcome>>` tuples, even across line breaks.
 pub fn transitions(text: &str) -> Result<Vec<Transition>, String> {
     let mut found = text
         .split("<<\"CSF\",")
@@ -610,8 +563,6 @@ mod tests {
         assert!(verus("").is_err());
     }
 
-    /// A proof file that does not compile prints rustc errors and no results.
-    /// The verdict must name the error, not just say the results are missing.
     #[test]
     fn a_verus_compile_error_is_named() -> Result<(), String> {
         let broken = "error: #[verus_verify] attributes should be applied before #[verus_spec].
@@ -629,18 +580,15 @@ error: aborting due to 2 previous errors
             .err()
             .ok_or("a source that does not compile was accepted")?;
         assert!(why.contains("Verus did not compile"), "{why}");
-        // Two real errors: the closing count must not be counted as one.
         assert!(why.contains("2 errors"), "{why}");
         assert!(
             why.contains("#[verus_verify] attributes should be applied"),
             "{why}"
         );
-        // rustc prints the place under the error, and a reader needs it.
         assert!(
             why.contains("at specs/verus/../../crates/survivor/src/s20.rs:137:5"),
             "{why}"
         );
-        // rustc also names the error code, and cargo repeats the count.
         let coded = "error[E0599]: no method named `step` found for struct `S`
   --> crates/survivor/src/s20.rs:12:9
 error: could not compile `survivor` (lib) due to 1 previous error
@@ -652,12 +600,10 @@ error: could not compile `survivor` (lib) due to 1 previous error
                  at crates/survivor/src/s20.rs:12:9"
             )
         );
-        // A log with neither results nor errors stays unspecific.
         assert_eq!(
             verus("Verifying specs/verus/proof.rs\n").err().as_deref(),
             Some("Verus printed no results")
         );
-        // A log with nothing in it says so: that points at the run, not the proof.
         assert_eq!(
             verus("  \n").err().as_deref(),
             Some("Verus printed nothing")
@@ -698,11 +644,8 @@ error: could not compile `survivor` (lib) due to 1 previous error
         let actions = "The following set of actions must preserve the invariant and successfully terminate:\n  post\n    conservation ... ✅\n";
         let ok = format!("{init}{actions}");
         assert!(veil(&ok).is_ok());
-        // A ticked line with no section around it is not a Veil log.
         assert!(veil("  conservation ... ✅\n").is_err());
         assert!(veil(&format!("{init}  more ... ✅\n")).is_err());
-        // Dropping the initial property, or the action's property, leaves a log
-        // that no Veil run could have printed.
         assert!(veil(&ok.replacen("  conservation ... ✅\n", "", 1)).is_err());
         assert!(veil(&ok.replace("  post\n", "  post with space\n")).is_err());
         assert!(veil(&ok.replace("conservation ... ✅", "conservation ... ❌")).is_err());
@@ -725,12 +668,10 @@ error: could not compile `survivor` (lib) due to 1 previous error
         assert!(tests(&run.replace("7 passed", "0 passed")).is_err());
         assert!(tests(&run.replace("7 passed", "9 passed")).is_err());
         assert!(tests("").is_err());
-        // A result line with no run above it, or a run with no result, is not a test log.
         assert!(tests("test result: ok. 7 passed; 0 failed; 0 ignored").is_err());
         assert!(tests("running 7 tests\ntest a ... ok\n").is_err());
         assert!(tests(&run.replace("test a ... ok\n", "test a ... FAILED\n")).is_err());
         assert!(tests(&format!("{run}{run}")).is_ok_and(|why| why.starts_with("14 ")));
-        // A package with no tests is not a passing test.
         assert!(tests("running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored").is_err());
     }
 

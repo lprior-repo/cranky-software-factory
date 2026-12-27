@@ -1,5 +1,3 @@
-//! The command line every slice binary shares. Gates read its `key=value` output.
-
 use crate::{
     machine::{step_row, Machine},
     node::Canary,
@@ -45,8 +43,6 @@ impl Args {
     }
 }
 
-/// Read `state... cmd...` lines, write `state... outcome` lines, or `-` if illegal.
-/// Expected results never pass through here, so a slice cannot echo them back.
 fn replay<M: Machine>(state_len: usize) -> Result<(), String> {
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
@@ -139,7 +135,6 @@ where
     }
 }
 
-/// Entry point for a slice binary: `fn main() -> ExitCode { csf_kit::run::<MySlice>() }`.
 #[must_use]
 pub fn run<M: Machine>() -> ExitCode
 where

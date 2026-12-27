@@ -1,6 +1,3 @@
-//! The kit's own evidence: the simulator is deterministic, exercises every
-//! fault, and catches every planted bug.
-
 use csf_kit::{
     node::{Canary, Node, NodeError, Request},
     row, sim,
@@ -8,7 +5,6 @@ use csf_kit::{
     wal, Machine, Rng, Row,
 };
 
-/// A counter that refuses to pass its limit. Order-sensitive on purpose.
 struct Counter;
 
 impl Machine for Counter {
@@ -106,7 +102,6 @@ fn log_recovers_the_longest_valid_prefix() -> Result<(), &'static str> {
         let prefix = whole.get(..cut).ok_or("cut outside log")?;
         assert_eq!(wal::recover(prefix, true).valid_len, first.len());
     }
-    // A record is only valid after the one it was written behind.
     assert!(wal::recover(&second, true).records.is_empty());
     Ok(())
 }
@@ -148,7 +143,6 @@ fn out_of_order_requests_are_dropped() -> Result<(), NodeError> {
 fn reopening_a_log_that_lies_is_an_error() -> Result<(), Box<dyn std::error::Error>> {
     let mut disk = SimDisk::default();
     let (first, sum) = wal::encode(wal::SEED, &[0, 10]).ok_or("invalid WAL test record")?;
-    // Adding 1 is accepted, but this record claims it was refused.
     let (second, _) = wal::encode(sum, &[1, 1, 1, 1]).ok_or("invalid WAL test record")?;
     disk.append(&[first, second].concat())?;
     assert!(Node::<Counter, _>::open(disk, &(0, 10), Canary::None).is_err());

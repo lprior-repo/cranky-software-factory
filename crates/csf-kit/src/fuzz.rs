@@ -1,4 +1,3 @@
-//! One fuzz entry point per slice. Panics are the failure signal here.
 #![allow(clippy::panic)]
 
 use crate::{
@@ -11,7 +10,6 @@ use crate::{
 
 const MAX_STEPS: usize = 64;
 
-/// The first byte picks a target: log bytes, wire text, or a command sequence.
 pub fn one<M: Machine>(data: &[u8]) {
     let Some((mode, rest)) = data.split_first() else {
         return;
@@ -23,7 +21,6 @@ pub fn one<M: Machine>(data: &[u8]) {
     }
 }
 
-/// Arbitrary log bytes never panic, and recovery is stable.
 fn log_bytes<M: Machine>(bytes: &[u8]) {
     let first = wal::recover(bytes, true);
     let again = wal::recover(bytes.get(..first.valid_len).unwrap_or_default(), true);
@@ -35,7 +32,6 @@ fn log_bytes<M: Machine>(bytes: &[u8]) {
     }
 }
 
-/// Decoders accept only what they can print back, and `step` keeps rows legal.
 fn wire_text<M: Machine>(bytes: &[u8]) {
     let Some(fields) = std::str::from_utf8(bytes).ok().and_then(row::parse) else {
         return;
@@ -59,7 +55,6 @@ fn wire_text<M: Machine>(bytes: &[u8]) {
     }
 }
 
-/// Command sequences keep the invariant, and a reopened node matches a live one.
 fn commands<M: Machine>(bytes: &[u8]) {
     let mut seeds = bytes
         .chunks(8)

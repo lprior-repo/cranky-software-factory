@@ -1,6 +1,3 @@
-//! The loop. Each step saves what it is about to do, does it, then saves what happened.
-//! A restart takes the same path as normal progress.
-
 use crate::{
     config::Config,
     core::{
@@ -20,7 +17,6 @@ pub struct Feed<'a> {
     config: &'a Config,
     world: World<'a>,
     state: State,
-    /// Held for the life of the process.
     _lock: File,
 }
 
@@ -34,7 +30,6 @@ fn file(config: &Config) -> PathBuf {
     config.state.join("state.json")
 }
 
-/// A state file that cannot be read is an error. Starting afresh could double a run.
 pub fn load(config: &Config) -> Result<State, String> {
     let path = file(config);
     if !path.exists() {
@@ -74,7 +69,6 @@ fn survey(config: &Config, world: &World, base: &str, state: &State) -> Result<S
     Ok(scan(world.ready()?, &view, world.now()))
 }
 
-/// What the feeder would do now. Changes nothing anywhere.
 pub fn plan(config: &Config) -> Result<String, String> {
     let (world, state) = (World(config), load(config)?);
     let base = world.tip()?;
@@ -127,7 +121,6 @@ pub fn plan(config: &Config) -> Result<String, String> {
 
 impl<'a> Feed<'a> {
     pub fn open(config: &'a Config) -> Result<Self, String> {
-        // `status` holds the lock for an instant, so one refusal proves nothing.
         for _ in 0..20 {
             if let Some(held) = lock(config)? {
                 return Ok(Self {
@@ -161,7 +154,6 @@ impl<'a> Feed<'a> {
         ))
     }
 
-    /// Run until told otherwise. With `once`, end after one item or when there is none.
     pub fn run(&mut self, once: bool) -> Result<(), String> {
         loop {
             let busy = self.state.current.is_some();
@@ -225,7 +217,6 @@ impl<'a> Feed<'a> {
         if let Some(why) = self.config.missing() {
             return Err(why);
         }
-        // Also shows that Fabro answers before anything is claimed.
         if let Some(run) = self.world.stray()? {
             return self
                 .save(format!(
@@ -243,12 +234,10 @@ impl<'a> Feed<'a> {
         if self.world.catalog(&base)? != Catalog::Fresh {
             self.save(format!("rebuilding the catalog for {base}"))?;
             self.world.build_catalog(&base)?;
-            // Time has passed, so look at everything again before claiming.
             return self.save("catalog rebuilt").map(|()| Pace::Next);
         }
         let bead = self.state.scan.waiting.remove(0).bead;
         let since = self.world.now();
-        // The count keeps two tries within one second apart. A shared key would reattach to the old run.
         let key = format!("{}-{since}-{}", bead.id, self.state.records.len());
         let message = format!("claiming {}", bead.id);
         let current = Current {
@@ -300,7 +289,6 @@ impl<'a> Feed<'a> {
                 let message = format!("started run {run} for {}", current.id);
                 self.enter(current, Stage::Running { run }, message)
             }
-            // The run may exist even so. The label decides.
             Err(why) => match self.world.find(&current.key)? {
                 Some(run) => self.enter(
                     current,
@@ -383,7 +371,6 @@ impl<'a> Feed<'a> {
         self.close(current, run, end)
     }
 
-    /// Only a kept result moves on at once. Anything else waits, so a fault cannot burn the backlog.
     fn close(&mut self, current: Current, run: Option<String>, end: End) -> Result<Pace, String> {
         let pace = if matches!(end, End::Kept { .. }) {
             Pace::Next

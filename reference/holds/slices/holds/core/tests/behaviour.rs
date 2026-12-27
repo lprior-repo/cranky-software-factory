@@ -1,5 +1,3 @@
-//! One example per requirement, including the exact edges.
-
 use holds_core::{guards, step, Account, Command, Outcome};
 
 fn account(available: u64, pending: u64, posted: u64) -> Account {
@@ -9,9 +7,8 @@ fn account(available: u64, pending: u64, posted: u64) -> Account {
     }
 }
 
-/// R2, R6
 #[test]
-fn reserve_moves_available_to_pending() {
+fn r2_r6_reserve_moves_available_to_pending() {
     assert_eq!(
         step(account(5, 1, 2), Command::Reserve(5)),
         (account(0, 6, 2), Outcome::Applied)
@@ -22,9 +19,8 @@ fn reserve_moves_available_to_pending() {
     );
 }
 
-/// R3, R6
 #[test]
-fn post_moves_pending_to_posted() {
+fn r3_r6_post_moves_pending_to_posted() {
     assert_eq!(
         step(account(5, 4, 2), Command::Post(4)),
         (account(5, 0, 6), Outcome::Applied)
@@ -35,9 +31,8 @@ fn post_moves_pending_to_posted() {
     );
 }
 
-/// R4, R6
 #[test]
-fn void_moves_pending_to_available() {
+fn r4_r6_void_moves_pending_to_available() {
     assert_eq!(
         step(account(5, 4, 2), Command::Void(4)),
         (account(9, 0, 2), Outcome::Applied)
@@ -48,9 +43,8 @@ fn void_moves_pending_to_available() {
     );
 }
 
-/// R5
 #[test]
-fn zero_is_refused_even_when_funds_exist() {
+fn r5_zero_is_refused_even_when_funds_exist() {
     for command in [Command::Reserve(0), Command::Post(0), Command::Void(0)] {
         assert_eq!(
             step(account(1, 1, 1), command),

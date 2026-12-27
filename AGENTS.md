@@ -21,6 +21,8 @@ The rest of this file is for changing the factory itself.
 
 ## Rules
 
+- Write no code comments, including doc comments, in the factory, reference or templates. Use names and types, and keep explanations in Markdown.
+- Put requirement IDs in checked property names (`R1_Conservation`) and in Rust test and Kani harness names (`r1_funds_are_conserved`).
 - A gate must fail when its tool is missing, silent, cut short or checked nothing.
 - Never loosen a gate to make a slice pass. Repair the slice.
 - When you change a gate, add a defect it must reject to

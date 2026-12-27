@@ -1,5 +1,3 @@
-//! R8: a retried command takes effect once, across lost replies and restarts.
-
 use csf_kit::{
     node::{Canary, Node, Request},
     storage::SimDisk,
@@ -8,7 +6,7 @@ use holds_app::Holds;
 use holds_core::Account;
 
 #[test]
-fn a_retry_after_a_restart_takes_effect_once() -> Result<(), String> {
+fn r8_a_retry_after_a_restart_takes_effect_once() -> Result<(), String> {
     let genesis = Account::open(10);
     let reserve = Request {
         client: 1,

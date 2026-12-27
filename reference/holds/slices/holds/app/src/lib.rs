@@ -1,4 +1,3 @@
-//! Translates between rows of integers and the domain. No decisions live here.
 #![forbid(unsafe_code)]
 
 use csf_kit::{Machine, Rng, Row};

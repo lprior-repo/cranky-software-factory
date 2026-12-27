@@ -1,5 +1,3 @@
-//! Clones the pinned source of every tool, so that one pull gives the exact code.
-
 use crate::proc::{Output, Tool};
 use std::{fs, path::Path, time::Duration};
 
@@ -34,7 +32,6 @@ fn parse(table: &str) -> Result<Vec<Source<'_>>, String> {
         .collect()
 }
 
-/// Fetch everything into `root`. Local edits and local commits are never overwritten.
 pub fn sync(root: &Path) -> Result<(), String> {
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
@@ -61,8 +58,6 @@ fn short(commit: &str) -> &str {
 
 fn place(root: &Path, source: &Source) -> Result<&'static str, String> {
     let dir = root.join(source.name);
-    // Read-only calls skip the index refresh, as in `Change::git`; the
-    // mutating ones (clone, checkout, fetch) keep the locks they need.
     let git = |cwd: &Path, args: &[&str], no_optional_locks: bool| -> Result<Output, String> {
         let logs = root.join(".logs");
         let tool = Tool {

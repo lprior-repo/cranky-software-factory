@@ -1,6 +1,3 @@
-//! Gates for a change to an existing repository that keeps its proofs beside its
-//! crates, such as AWS inventory v2. Only the change is judged, against `CSF_BASE`.
-
 use crate::{
     gates::{
         absolute, covered, judge, none, scratch, succeeded, text_of, veil_home, walk, Gate, MINUTE,
@@ -23,10 +20,8 @@ pub struct Change {
     id: String,
     root: PathBuf,
     base: String,
-    /// Files that differ from the base and still exist, new ones included.
     files: Vec<String>,
     removed: Vec<String>,
-    /// Added lines only, so older code is not blamed on this change.
     added: Vec<Source>,
 }
 
@@ -136,7 +131,6 @@ impl Change {
             .trim()
             .to_owned();
         let base = change.base.clone();
-        // Our own logs are not part of the change, even where .gitignore misses them.
         let mut untracked = change.lines(&["ls-files", "--others", "--exclude-standard"])?;
         untracked.retain(|path| !path.starts_with(".csf/"));
         change.removed = change.lines(&[
@@ -184,12 +178,10 @@ impl Change {
         .run(argv, None)
     }
 
-    /// The base worktree for this change.
     pub(crate) fn base_dir(&self) -> Result<PathBuf, String> {
         Ok(PathBuf::from(absolute(&self.root)?).join(".csf/base"))
     }
 
-    /// Run `argv` in `cwd` under the name `log`.
     pub(crate) fn run_in(
         &self,
         cwd: &Path,
@@ -200,7 +192,6 @@ impl Change {
         self.exec(log, cwd, limit, argv)
     }
 
-    /// Add a detached worktree at `dir` for the base commit.
     pub(crate) fn add_worktree(&self, dir: &Path) -> Result<String, String> {
         self.git_mutating(&[
             "worktree",
@@ -211,17 +202,14 @@ impl Change {
         ])
     }
 
-    /// The repository root.
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }
 
-    /// The base commit.
     pub(crate) fn base(&self) -> &str {
         &self.base
     }
 
-    /// A test change rooted at `root` for `base`.
     #[cfg(test)]
     pub(crate) fn fixture(root: PathBuf, base: String) -> Self {
         Self {
@@ -234,14 +222,10 @@ impl Change {
         }
     }
 
-    /// Read-only git: skip the index refresh, so two gates launched together
-    /// never trip on each other's optional locks.
     fn git(&self, args: &[&str]) -> Result<String, String> {
         self.git_read_only(args)
     }
 
-    /// Mutating git: keep the locks it genuinely needs. Read-only calls use
-    /// `git`, which suppresses only the optional refresh locks.
     fn git_mutating(&self, args: &[&str]) -> Result<String, String> {
         let argv: Vec<&str> = [&["git", "-c", "core.quotePath=false"], args].concat();
         let out = self.exec_git(&argv, false)?;
@@ -270,7 +254,6 @@ impl Change {
         Ok(self.git(args)?.lines().map(str::to_owned).collect())
     }
 
-    /// Changed Rust files below `dir` whose path names this item.
     fn proofs(&self, dir: &str) -> Result<Vec<&str>, String> {
         let found: Vec<&str> = self
             .files
@@ -287,11 +270,6 @@ impl Change {
         }
     }
 
-    /// Every TLA+ directory this change touched. The repo names an area after
-    /// the file stem (`assessment_wnetwork03` for `aiwnetwork03`) and a stem
-    /// may drop a prefix, so no name can be guessed: judge them all. Picking
-    /// one would let a small unrelated area stand in for the real model, and a
-    /// four-state decoy would satisfy the whole gate.
     fn tla_dirs(&self) -> Result<Vec<String>, String> {
         let mut dirs: Vec<String> = self
             .files
@@ -311,9 +289,6 @@ impl Change {
         Ok(dirs)
     }
 
-    /// The names an area modelling this item may have. A change that brings its
-    /// own tiny area under an unrelated name is not modelling the item, it is
-    /// manufacturing a spec that is cheap to satisfy.
     fn area_names(&self) -> Vec<String> {
         let mut names = vec![self.id.clone()];
         if let Some(stem) = self.id.strip_prefix("ai") {
@@ -327,10 +302,6 @@ impl Change {
         names
     }
 
-    /// Every Veil model this change touched, in path order. As with `tla_dirs`,
-    /// no name can be guessed: a change may bring its own model under any
-    /// area name, and picking one would let a two-invariant model stand in for
-    /// the real one while the real model went unjudged.
     fn veil_models(&self) -> Result<Vec<String>, String> {
         let mut models: Vec<String> = self
             .files
@@ -353,7 +324,6 @@ impl Change {
         self.root.join(format!("verification/{}-kani", self.id))
     }
 
-    /// Changed crates as (directory, package name).
     fn packages(&self) -> Result<Vec<(String, String)>, String> {
         let dirs: BTreeSet<String> = self
             .files
@@ -456,7 +426,6 @@ fn shortcuts(c: &Change) -> Verdict {
     none(rules::shortcuts(&c.added), "no shortcut added")
 }
 
-/// The user's standing rule for AWS inventory v2: no comments in code.
 fn comments(c: &Change) -> Verdict {
     none(rules::comments(&c.added), "no comment added")
 }
@@ -581,7 +550,6 @@ fn test(c: &Change) -> Verdict {
     Ok(format!("{total} tests passed, no new failure"))
 }
 
-/// Tests that already fail without this change.
 fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<String>, String> {
     let out = crate::base::build(c, argv, package)?;
     if passed_tests(&out.text) == 0 {
@@ -593,8 +561,6 @@ fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<
     Ok(failed_tests(&out.text))
 }
 
-/// The name an area modelling this item may have: the first directory below
-/// `specs/veil/`, or the file stem when the model sits directly there.
 fn veil_name(model: &str) -> Option<&str> {
     let rest = model.strip_prefix("specs/veil/")?;
     match rest.split_once('/') {
@@ -603,8 +569,6 @@ fn veil_name(model: &str) -> Option<&str> {
     }
 }
 
-/// `specs/veil/assessment_aib16/Model.lean` becomes `veil-assessment_aib16-Model`,
-/// a log name that is one file per model and cannot collide with another model's.
 fn veil_log(model: &str) -> String {
     let tail = model.strip_prefix("specs/veil/").unwrap_or(model);
     let stem = tail.strip_suffix(".lean").unwrap_or(tail);
@@ -613,8 +577,6 @@ fn veil_log(model: &str) -> String {
 
 fn veil(c: &Change) -> Verdict {
     let models = c.veil_models()?;
-    // A model named after another item, or after nothing at all, is a spec
-    // made to be cheap to satisfy. Judge only models for this item.
     for model in &models {
         let name = veil_name(model).unwrap_or_default().to_owned();
         if !c.area_names().contains(&name) {
@@ -646,8 +608,6 @@ fn veil(c: &Change) -> Verdict {
 fn tla(c: &Change) -> Verdict {
     let mut all = Vec::new();
     for dir in &c.tla_dirs()? {
-        // A TLA area named after another item, or after nothing at all, is a
-        // spec made to be cheap to satisfy. Judge only areas for this item.
         let name = dir.trim_start_matches("specs/tla/");
         if !c.area_names().contains(&name.to_owned()) {
             return Err(format!(
@@ -682,8 +642,6 @@ fn tla(c: &Change) -> Verdict {
         proofs += dir_proofs;
         witnesses += dir_witnesses;
     }
-    // One turn in the shared proof queue for the whole script. Without the wrapper every
-    // config queues again, and waits far longer than it runs.
     let mut argv = vec!["verify-scoped", "bash", "scripts/verify-tla.sh"];
     argv.extend(all.iter().map(|(dir, _)| dir.as_str()));
     let argv: Vec<&str> = argv;
@@ -760,9 +718,6 @@ fn flux(c: &Change) -> Verdict {
 }
 
 fn verus(c: &Change) -> Verdict {
-    // The repository's proofs need a newer Verus than the default one on PATH.
-    // Prefer VERUS_BIN, then the pinned verus-aws-inventory install under
-    // ~/.local/share/verus, and only then a bare `verus`.
     let binary = env::var("VERUS_BIN")
         .ok()
         .filter(|v| !v.is_empty())
@@ -805,9 +760,6 @@ fn kani(c: &Change) -> Verdict {
     judge(&out, "kani", parse::kani(&out.text, harnesses))
 }
 
-/// Paths named by `#[path = "..."]` attributes, resolved against the file
-/// that names them. Comments are stripped first, so a commented-out
-/// attribute or a string mentioning a path counts for nothing.
 fn included(from: &str, text: &str) -> Vec<String> {
     let base = from.rsplit_once('/').map_or("", |(dir, _)| dir);
     let clean = rules::strip_comments(text);
@@ -817,9 +769,6 @@ fn included(from: &str, text: &str) -> Vec<String> {
         .filter_map(|attr| {
             let (rest, _) = attr.split_once(']')?;
             let path = rest.split('"').nth(1)?;
-            // A path may be an absolute filesystem path when the file is built
-            // from a checkout. Keep the part under the repo root as a bare
-            // repo-relative path, or the whole path if it names no such root.
             if path.starts_with('/') {
                 let rel = path
                     .rsplit("/crates/")
@@ -850,7 +799,6 @@ fn resolve(base: &str, path: &str) -> String {
     parts.join("/")
 }
 
-/// A proof of a copy proves nothing about the product.
 fn linked(c: &Change) -> Verdict {
     let kani = format!("verification/{}-kani/", c.id);
     let harness: Vec<&str> = c
@@ -874,10 +822,6 @@ fn linked(c: &Change) -> Verdict {
             ));
         }
     }
-    // A Kani crate binds production code in its entry point and reaches the
-    // harnesses through `#[path]` chains, so judge the closure of every
-    // harness file, not each file alone: a file that only calls into a
-    // sibling module that includes the product is linked.
     let mut production = false;
     let mut todo: Vec<String> = harness.iter().map(|f| (*f).to_owned()).collect();
     let mut seen: Vec<String> = Vec::new();
@@ -930,9 +874,6 @@ fn mutants(c: &Change) -> Verdict {
         text.push_str(&format!("diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{count} @@\n{lines}"));
     }
     fs::write(&diff, text).map_err(|e| e.to_string())?;
-    // Without `-p` cargo-mutants only scans the default package, so a change in
-    // another workspace member yields no mutants and passes vacuously. Mutants
-    // in test and proof files are caught by construction, so they prove nothing.
     let packages: Vec<String> = c.packages()?.into_iter().map(|(_, p)| p).collect();
     let argv = mutants_argv(&packages, &diff, &output);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -947,9 +888,6 @@ fn mutants(c: &Change) -> Verdict {
     }
 }
 
-/// The command that mutates a change. Every changed package must be named, or
-/// cargo-mutants falls back to one default package. It also defaults to one
-/// job, which cannot finish a large change inside the gate's time limit.
 fn mutants_argv(packages: &[String], diff: &str, output: &str) -> Vec<String> {
     let mut argv: Vec<String> = ["cargo", "mutants", "--in-diff", diff]
         .into_iter()
@@ -987,14 +925,11 @@ fn mutants_argv(packages: &[String], diff: &str, output: &str) -> Vec<String> {
     argv
 }
 
-/// How many mutants to build and test at once. One job per core would crowd out
-/// the other work on the machine, and one job in total is far too slow.
 fn mutant_jobs() -> String {
     let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
     (cpus / 4).max(2).to_string()
 }
 
-/// The TLA+ and Veil files of this item.
 fn specification(c: &Change) -> Result<Vec<PathBuf>, String> {
     let mut files: Vec<PathBuf> = Vec::new();
     for dir in c.tla_dirs()? {
@@ -1182,8 +1117,6 @@ mod tests {
 
     #[test]
     fn a_foreign_veil_model_is_rejected() {
-        // The decoy sorts first, so naming nothing is not enough: it is refused
-        // before any tool runs, and so is the model it was hiding.
         let decoy = change("aiwnetwork03", &["specs/veil/aaa_trivial/Model.lean"]);
         let err = veil(&decoy).err().unwrap_or_default();
         assert!(err.contains("does not model aiwnetwork03"), "{err}");
@@ -1214,7 +1147,6 @@ mod tests {
             models.first().map(|m| veil_log(m)).unwrap_or_default(),
             "veil-aib16-Model"
         );
-        // A file stem is a name too, for a model that sits directly under specs/veil/.
         let flat = change("aib16", &["specs/veil/aib16.lean"]);
         let models = flat.veil_models().unwrap_or_default();
         let name = models

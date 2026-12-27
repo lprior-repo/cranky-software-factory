@@ -1,5 +1,3 @@
-//! Pure source rules: no trusted shortcuts, a pure core, traced requirements.
-
 use std::collections::BTreeSet;
 
 pub struct Source {
@@ -7,15 +5,10 @@ pub struct Source {
     pub text: String,
 }
 
-/// Rust source with comments and string literals removed, so a rule can
-/// judge what the code does rather than what a comment or a printed
-/// string claims it does. Char and byte literals survive as placeholders.
 pub fn code_only(text: &str) -> String {
     strip(text, false)
 }
 
-/// Rust source with only comments removed: string literals survive, so
-/// `#[path = "..."]` attributes stay readable.
 pub fn strip_comments(text: &str) -> String {
     strip(text, true)
 }
@@ -93,8 +86,6 @@ fn strip(text: &str, keep_strings: bool) -> String {
     out
 }
 
-/// Harnesses with no `kani::cover` below their last assumption, made directly or
-/// by a helper. A cover above it is reached even when the assumption is impossible.
 pub fn uncovered(text: &str) -> Vec<String> {
     let assuming = assuming(text);
     text.split("#[kani::proof]")
@@ -110,7 +101,6 @@ pub fn uncovered(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Calls that assume something: `kani::assume` and every function that reaches it.
 fn assuming(text: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::from(["kani::assume".to_owned()]);
     loop {
@@ -139,12 +129,6 @@ fn function(text: &str) -> Option<&str> {
         .next()
 }
 
-/// The Flux canary pair: one function Flux must accept, whose signature asks
-/// for `i32[1]` and which carries no `should_fail`, and one it must refuse,
-/// asking for `i32[2]` under `should_fail`. A canary softened to the signature
-/// that matches its body, or a `should_fail` dropped, would let a contract go
-/// slack without the run noticing. Attributes are read per function, so a
-/// `should_fail` on the wrong function does not count for this one.
 pub fn canaries(code: &str) -> Vec<String> {
     let mut accepting = 0usize;
     let mut rejecting = 0usize;
@@ -178,7 +162,6 @@ pub fn canaries(code: &str) -> Vec<String> {
     ]
 }
 
-/// Guards that Flux is not shown both accepting and rejecting.
 pub fn untried(guards: &str, checks: &str) -> Vec<String> {
     let (rejected, accepted): (Vec<&str>, Vec<&str>) = checks
         .split("\n}")
@@ -196,7 +179,6 @@ pub fn untried(guards: &str, checks: &str) -> Vec<String> {
         .collect()
 }
 
-/// Each marker lets a tool report success without proving anything.
 const SHORTCUTS: [(&str, &[&str]); 5] = [
     (
         "rs",
@@ -248,8 +230,6 @@ const SHORTCUTS: [(&str, &[&str]); 5] = [
     ("toml", &["cap-lints"]),
 ];
 
-/// Source without whitespace, with the line each character came from, so that
-/// `assume (x)` or a call split over lines cannot hide from a marker.
 fn compact(text: &str) -> (String, Vec<usize>) {
     text.lines()
         .enumerate()
@@ -298,15 +278,12 @@ pub fn shortcuts(sources: &[Source]) -> Vec<String> {
         .collect()
 }
 
-/// Kani inputs need assumptions. The Kani gate demands covers to prove they are possible.
 fn permitted(path: &str, before: Option<&str>, marker: &str) -> bool {
     marker == "assume("
         && (path.ends_with("core/src/proofs.rs") || path.contains("-kani/"))
         && before.is_some_and(|code| code.ends_with("kani::"))
 }
 
-/// The core may name `core` and `alloc`, never `std`: that is where I/O, clocks and
-/// threads live, however the import is written.
 const IMPURE: [&str; 6] = [
     "std",
     "include",
@@ -339,11 +316,8 @@ pub fn impurities(core: &[Source]) -> Vec<String> {
 
 const PRINTS: [&str; 5] = ["println", "eprintln", "print", "eprint", "dbg"];
 
-/// The comment rule lives in its own module: it needs a per-language lexer.
 pub use crate::comments::comments;
 
-/// Lints may be switched off in the core only for arithmetic that a prover covers:
-/// one `clippy::arithmetic_side_effects` in lib.rs, on `mod guards`.
 pub fn silenced_lints(core: &[Source]) -> Vec<String> {
     const SILENCERS: [&str; 5] = [
         "clippy::",
@@ -379,7 +353,6 @@ pub fn silenced_lints(core: &[Source]) -> Vec<String> {
         .collect()
 }
 
-/// The core keeps the workspace lints, and a slice never tunes the tools that judge it.
 pub fn loosened(manifest: &str, files: &[Source]) -> Vec<String> {
     let inherits = manifest.split_once("[lints]").is_some_and(|(_, rest)| {
         rest.lines().map(str::trim).find(|l| !l.is_empty()) == Some("workspace = true")
@@ -397,7 +370,6 @@ pub fn loosened(manifest: &str, files: &[Source]) -> Vec<String> {
     missing.into_iter().chain(tuned).collect()
 }
 
-/// The pure core may depend on Verus's library and nothing else.
 pub fn core_dependencies(manifest: &str) -> Vec<String> {
     let mut in_dependencies = false;
     manifest
@@ -415,9 +387,6 @@ pub fn core_dependencies(manifest: &str) -> Vec<String> {
         .collect()
 }
 
-/// Cargo permits `harness = false` for benchmarks, but a test target with no
-/// libtest harness can report success without running its tests. Walk TOML
-/// array-table headers rather than matching the word in an unrelated target.
 pub fn forbidden_test_harness(manifest: &str) -> bool {
     let mut table = "";
     for raw in manifest.lines() {
@@ -438,7 +407,6 @@ pub fn forbidden_test_harness(manifest: &str) -> bool {
     false
 }
 
-/// Requirement ids declared as `- R1. ...`.
 pub fn requirements(slice: &str) -> Result<BTreeSet<u32>, String> {
     let ids: Vec<u32> = slice
         .lines()
@@ -461,7 +429,6 @@ pub fn requirements(slice: &str) -> Result<BTreeSet<u32>, String> {
     Ok(set)
 }
 
-/// Ids mentioned in text, expanding ranges such as `R2 to R5`.
 pub fn mentioned(text: &str) -> BTreeSet<u32> {
     let words: Vec<&str> = text
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -476,19 +443,29 @@ pub fn mentioned(text: &str) -> BTreeSet<u32> {
     single.chain(ranges.flatten().take(1_000)).collect()
 }
 
-/// Every requirement needs a model property and an executable check, and
-/// the check must show both sides: an accepting example and a refusing
-/// one. An id mentioned beside only refusals does not trace a requirement
-/// that says money moves; a spec and a test can both be hollow and agree
-/// with each other while never exercising the move.
-///
-/// `verified` is the code the proof gates judge: the slice's core and
-/// app sources. A helper defined only in a test that writes an outcome
-/// literal into its return value is not evidence that the verified code
-/// produces that outcome, so a compared value raised from such a helper
-/// (`assert_eq!(shows(step(a, cmd).1), Outcome::Applied)` with
-/// `fn shows(_: Outcome) -> Outcome { Outcome::Applied }`) exercises
-/// nothing.
+fn named_checks(checks: &str) -> Vec<(BTreeSet<u32>, String)> {
+    code_only(checks)
+        .split("#[")
+        .skip(1)
+        .filter_map(|item| {
+            let item = item
+                .strip_prefix("test]")
+                .or_else(|| item.strip_prefix("kani::proof]"))?
+                .trim_start();
+            let name = item.strip_prefix("fn ")?.split_once('(')?.0;
+            let ids: BTreeSet<u32> = name
+                .split('_')
+                .map_while(|part| part.strip_prefix('r')?.parse().ok())
+                .collect();
+            if ids.is_empty() {
+                return None;
+            }
+            let (found, body) = definitions(item).into_iter().next()?;
+            (found == name && body.ends_with('}')).then_some((ids, body))
+        })
+        .collect()
+}
+
 pub fn untraced(
     wanted: &BTreeSet<u32>,
     model: &str,
@@ -497,10 +474,12 @@ pub fn untraced(
     verified: &str,
 ) -> Vec<String> {
     let lies = fabricators(checks, verified);
-    let (model_seen, check_seen) = (mentioned(model), mentioned(checks));
-    // Each block runs from a `/// R` header to the next header of either
-    // kind, so a refusal-only test cannot borrow the assertions of the
-    // next test.
+    let model_seen = mentioned(model);
+    let mut check_seen = mentioned(checks);
+    let named = named_checks(checks);
+    for (ids, _) in &named {
+        check_seen.extend(ids);
+    }
     let mut check_blocks = Vec::new();
     let mut current = String::new();
     for line in checks.lines() {
@@ -518,6 +497,9 @@ pub fn untraced(
         check_blocks
             .iter()
             .any(|block| mentioned(block).contains(&id) && has_both_sides(block, &lies, refuses))
+            || named
+                .iter()
+                .any(|(ids, body)| ids.contains(&id) && has_both_sides(body, &lies, refuses))
     };
     wanted
         .iter()
@@ -542,29 +524,11 @@ pub fn untraced(
         .collect()
 }
 
-/// A check shows both sides of a requirement: at least two assertions or
-/// `kani::cover!`s, and when it names outcomes, at least two distinct
-/// ones it shows are reachable. A single refusal assertion, however well
-/// placed, is a hollow trace for a requirement that says money moves.
-///
-/// Reach is positive. Only `assert_eq!(call, Outcome::X)` shows `X` is
-/// produced; `assert_ne!(call, Outcome::X)` shows only that a particular
-/// call does not produce it, so a refusal dressed as a difference reaches
-/// nothing. The call side must be a whole call or a field or local bound
-/// from one, and the outcome side must be the literal and nothing else.
-/// This rejects `assert_ne!(x, A == B)` and
-/// `assert_eq!(x, if A == B { A } else { B })`, which name two outcomes
-/// while deciding nothing.
 fn has_both_sides(block: &str, lies: &BTreeSet<String>, refuses: bool) -> bool {
     let assertions = assertions_in(block);
     if assertions.len() < 2 {
         return false;
     }
-    // Locals bound from a call, e.g. `let got = step(...)`. A name bound
-    // to one outcome literal, e.g. `const REFUSED: Outcome = Outcome::X`,
-    // is an expected outcome, not a produced value. A destructure bound
-    // from a call, e.g. `let (after, outcome) = step(before, cmd)`, binds
-    // both names from the call.
     let mut calls: Vec<String> = Vec::new();
     let mut expected: Vec<(String, String)> = Vec::new();
     for line in block.lines() {
@@ -584,9 +548,6 @@ fn has_both_sides(block: &str, lies: &BTreeSet<String>, refuses: bool) -> bool {
                 outcome,
             ));
         } else if rhs.contains('(') && !rhs.trim_start().starts_with("Outcome::") {
-            // A name bound from a laundering helper is no better than
-            // the helper: `let got = shows(step(a, c).1)` still never
-            // reports what the verified code returned.
             if laundered(rhs, lies) {
                 continue;
             }
@@ -607,10 +568,6 @@ fn has_both_sides(block: &str, lies: &BTreeSet<String>, refuses: bool) -> bool {
     let mut covered_outcomes = std::collections::BTreeSet::new();
     for (name, args) in &assertions {
         if name == "kani::cover!" {
-            // A cover is a `kani::cover!(condition, "...")` whose condition
-            // compares a value the core produced against an outcome. The
-            // proof gate verifies the condition is reachable, so a cover
-            // of a literal, of a constant or of a tautology proves nothing.
             let condition = args.first().map(|a| a.trim());
             if let Some(condition) = condition {
                 if condition_compares_exercised(condition, &calls, lies) {
@@ -628,19 +585,12 @@ fn has_both_sides(block: &str, lies: &BTreeSet<String>, refuses: bool) -> bool {
             [one] => vec![(one, "")],
             [first, second, ..] => vec![(first, second), (second, first)],
         };
-        // Live evidence decides something: a value the core produced
-        // against something that is not itself a comparison or a branch.
         if pairs
             .iter()
             .any(|(value, other)| exercised(value, &calls, lies) && !branching(other))
         {
             live += 1;
         }
-        // A relation asserts something about the values the core
-        // produced without pinning one to a literal: two distinct
-        // produced values compared, e.g. `assert_eq!(total(&before),
-        // total(&after))`. Comparing one value with itself is a
-        // tautology and counts for nothing.
         let relation = match (name.as_str(), operands.as_slice()) {
             ("assert_eq!", [left, right, ..]) => {
                 left != right
@@ -654,8 +604,6 @@ fn has_both_sides(block: &str, lies: &BTreeSet<String>, refuses: bool) -> bool {
         if relation {
             relations += 1;
         }
-        // A pinned comparison states what the core produced: a value it
-        // returned against a literal or a plain name.
         if name == "assert_eq!"
             && pairs.iter().any(|(value, expected)| {
                 exercised(value, &calls, lies)
@@ -669,9 +617,6 @@ fn has_both_sides(block: &str, lies: &BTreeSet<String>, refuses: bool) -> bool {
         if name != "assert_eq!" {
             continue;
         }
-        // An outcome counts when a produced value is pinned to one
-        // literal: directly, as a tuple element or through a name bound
-        // to that literal.
         for (value, claimed) in &pairs {
             if !exercised(value, &calls, lies) {
                 continue;
@@ -686,23 +631,8 @@ fn has_both_sides(block: &str, lies: &BTreeSet<String>, refuses: bool) -> bool {
         }
     }
     if !block.contains("Outcome::") {
-        // Without outcomes the block must still pin a concrete result, so
-        // two `assert!(call.is_some())` lines cannot pass for a trace.
-        // A proof harness with a live cover and a live assertion is the
-        // proof form of the same shape.
         return (live >= 2 && pinned >= 1) || (live_covers >= 1 && (pinned >= 1 || relations >= 1));
     }
-    // Two distinct outcomes shown by a live pin or a cover, or a proof
-    // harness: a live cover plus a live pin or a relation between two
-    // produced values. A single outcome, however often it is pinned, is
-    // one side: two refusals do not show that money moves, and a cover
-    // plus a pin of the same outcome is one outcome seen twice.
-    //
-    // A requirement that asks for a refusal is the exception, and only
-    // for itself: it is satisfied by a pinned refusal-shaped outcome,
-    // because the refusal is the whole of what it claims. The wording of
-    // the requirement decides, so a requirement about money moving is
-    // never satisfied by refusals alone.
     covered_outcomes.len() >= 2
         || (live_covers >= 1 && (pinned >= 1 || relations >= 1))
         || (refuses
@@ -711,14 +641,12 @@ fn has_both_sides(block: &str, lies: &BTreeSet<String>, refuses: bool) -> bool {
             && (pinned >= 1 || live >= 2))
 }
 
-/// Outcomes that name a refusal rather than a move.
 fn refusal_shaped(outcome: &str) -> bool {
     ["Zero", "Refus", "Reject", "Err", "Invalid", "Denied"]
         .iter()
         .any(|word| outcome.contains(word))
 }
 
-/// The requirement line for `id` in slice.md, without its `- Rn. ` prefix.
 fn requirement_text(slice: &str, id: u32) -> String {
     let prefix = format!("- R{id}.");
     slice
@@ -728,8 +656,6 @@ fn requirement_text(slice: &str, id: u32) -> String {
         .unwrap_or_default()
 }
 
-/// Whether a requirement asks for a refusal, so refusal-only evidence can
-/// satisfy it: `A command for zero is refused.`
 fn refusal_wording(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     ["refus", "reject", "denied", "declined"]
@@ -737,16 +663,11 @@ fn refusal_wording(text: &str) -> bool {
         .any(|word| lower.contains(word))
 }
 
-/// Whether this expression compares or branches on other values, so it
-/// cannot itself be the value a check compared against.
 fn branching(operand: &str) -> bool {
     const NOT_A_VALUE: [&str; 7] = ["==", "!=", "&&", "||", "if ", "match ", ".."];
     NOT_A_VALUE.iter().any(|op| operand.contains(op))
 }
 
-/// Every assertion or cover in `text`, with its top-level arguments. A
-/// macro spread over several lines is one entry, so formatting cannot
-/// split or hide one.
 fn assertions_in(text: &str) -> Vec<(String, Vec<String>)> {
     const MACROS: [&str; 4] = ["assert_eq!", "assert_ne!", "assert!", "kani::cover!"];
     let chars: Vec<char> = text.chars().collect();
@@ -795,7 +716,6 @@ fn assertions_in(text: &str) -> Vec<(String, Vec<String>)> {
     found
 }
 
-/// The arguments of a call, split on commas outside brackets and strings.
 fn split_args(args: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
@@ -825,10 +745,6 @@ fn split_args(args: &str) -> Vec<String> {
     parts
 }
 
-/// The single outcome literal this operand is, and nothing else. A
-/// tuple of an account and an outcome counts: the outcome is then one
-/// element and the rest are literals or calls, not expressions that
-/// could smuggle in a second outcome.
 fn bare_outcome(operand: &str) -> Option<String> {
     let operand = operand.trim();
     if !operand.starts_with('(') || !operand.ends_with(')') {
@@ -843,7 +759,6 @@ fn bare_outcome(operand: &str) -> Option<String> {
     }
 }
 
-/// The operand when it is exactly one outcome literal.
 fn exact_outcome(operand: &str) -> Option<String> {
     let operand = operand.trim();
     match operand.strip_prefix("Outcome::") {
@@ -856,7 +771,6 @@ fn exact_outcome(operand: &str) -> Option<String> {
     }
 }
 
-/// Every `Outcome::X` literal in `text`.
 fn outcomes_in(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut rest = text;
@@ -874,9 +788,6 @@ fn outcomes_in(text: &str) -> Vec<String> {
     found
 }
 
-/// The sides of a comparison whose two sides are distinct values the
-/// core produced: `after.posted() > before.posted()`. A comparison of a
-/// value with itself is a tautology and has no relation.
 fn relation_of(condition: &str, calls: &[String], lies: &BTreeSet<String>) -> bool {
     const OPS: [&str; 6] = ["==", "!=", ">=", "<=", ">", "<"];
     OPS.iter().any(|op| {
@@ -892,10 +803,6 @@ fn relation_of(condition: &str, calls: &[String], lies: &BTreeSet<String>) -> bo
     })
 }
 
-/// Whether a cover condition compares a value the core produced with
-/// something else, e.g. `outcome == Outcome::Applied` or
-/// `after.posted() > before.posted()`. A condition of a literal, a
-/// constant or a tautology never compares a produced value.
 fn condition_compares_exercised(
     condition: &str,
     calls: &[String],
@@ -915,10 +822,6 @@ fn condition_compares_exercised(
     })
 }
 
-/// Whether this operand is a value the core produced: a call, a call
-/// result's field, or a local bound from one. A comparison, boolean,
-/// branch or range expression is not: it can name two outcomes while
-/// exercising nothing.
 fn exercised(operand: &str, calls: &[String], lies: &BTreeSet<String>) -> bool {
     let operand = operand.trim();
     const NOT_A_CALL: [&str; 7] = ["==", "!=", "&&", "||", "if ", "match ", ".."];
@@ -929,15 +832,6 @@ fn exercised(operand: &str, calls: &[String], lies: &BTreeSet<String>) -> bool {
         && (is_call(operand) || calls.iter().any(|name| operand == name.as_str()))
 }
 
-/// The functions defined in the checks with no counterpart in the
-/// verified code: each one can hand back a value the verified code never
-/// produced. The offending shape is
-/// `fn shows(_: Outcome) -> Outcome { Outcome::Applied }`, whose body
-/// names an outcome literal and nothing else.
-///
-/// A function the slice's own sources define is not a liar however its
-/// body looks: `step` returns `Outcome::ZeroAmount` and is exactly the
-/// code the proof gates judge.
 fn fabricators(checks: &str, verified: &str) -> BTreeSet<String> {
     let honest = definitions(&without_test_items(verified))
         .into_iter()
@@ -954,10 +848,6 @@ fn fabricators(checks: &str, verified: &str) -> BTreeSet<String> {
         })
         .filter(|(_, body)| {
             let inner = body.trim();
-            // A body that is only an outcome literal returns that outcome
-            // whatever it was handed. Every other body is treated as
-            // honest: `account(..)` builds an `Account` and a test needs
-            // that shape.
             let inner = inner
                 .strip_prefix('{')
                 .and_then(|rest| rest.strip_suffix('}'))
@@ -968,8 +858,6 @@ fn fabricators(checks: &str, verified: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// `text` with every `#[cfg(test)]` item removed, so a test-only helper
-/// hidden inside the verified sources is not mistaken for verified code.
 fn without_test_items(text: &str) -> String {
     const MARK: &str = "#[cfg(test)]";
     let chars: Vec<char> = text.chars().collect();
@@ -1006,8 +894,6 @@ fn without_test_items(text: &str) -> String {
     kept
 }
 
-/// Each `fn name` in `text` with the text of its body. A declaration
-/// without a body, and a body left unclosed, contribute nothing.
 fn definitions(text: &str) -> Vec<(String, String)> {
     let chars: Vec<char> = text.chars().collect();
     let mut found = Vec::new();
@@ -1034,8 +920,6 @@ fn definitions(text: &str) -> Vec<(String, String)> {
             continue;
         }
         i += name.chars().count();
-        // Skip the parameter list, then the optional return type, to the
-        // opening brace of the body.
         let mut depth = 0i32;
         while let Some(c) = chars.get(i) {
             match c {
@@ -1078,8 +962,6 @@ fn definitions(text: &str) -> Vec<(String, String)> {
     found
 }
 
-/// Whether this operand's outermost call is a function that fabricates
-/// its value rather than taking it from the verified code.
 fn laundered(operand: &str, lies: &BTreeSet<String>) -> bool {
     let operand = operand.trim().trim_start_matches('(');
     let head: String = operand
@@ -1090,8 +972,6 @@ fn laundered(operand: &str, lies: &BTreeSet<String>) -> bool {
     !name.is_empty() && lies.contains(name)
 }
 
-/// Whether this operand is a call, possibly read through fields, e.g.
-/// `step(a, cmd).1` or `retried.is_some()`.
 fn is_call(operand: &str) -> bool {
     let mut rest = operand.trim();
     while let Some((head, tail)) = rest.rsplit_once('.') {
@@ -1236,16 +1116,33 @@ mod tests {
     }
 
     #[test]
+    fn named_trace_requires_evidence_in_the_named_check() -> Result<(), String> {
+        let spec = "- R1. funds move\n- R2. funds move";
+        let wanted = requirements(spec)?;
+        let live = "fn r1_r2_moves() { assert_eq!(step(1).1, Outcome::Applied); assert_eq!(step(0).1, Outcome::Insufficient); }";
+        let trace = |checks: &str| untraced(&wanted, "R1_R2_Effects", spec, checks, "");
+        for attr in ["#[test]", "#[kani::proof]"] {
+            assert!(trace(&format!("{attr}\n{live}")).is_empty());
+            let split = format!(
+                "{attr}\nfn r1_r2_empty() {{}}\n{attr}\n{}",
+                live.replace("r1_r2_", "")
+            );
+            assert_eq!(trace(&split).len(), 2);
+        }
+        assert_eq!(trace(live).len(), 2);
+        assert_eq!(trace(&format!("// #[test]\n{live}")).len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn requirements_are_numbered_and_traced() {
         assert!(requirements("- R1. a\n- R3. b").is_err());
         assert!(requirements("- R1. a\n- R1. b").is_err());
         assert!(requirements("nothing").is_err());
         let spec = "- R1. funds move\n- R2. a zero amount is refused\n- R3. money moves";
         let wanted = requirements(spec).unwrap_or_default();
-        // A bare mention is not a trace: each check needs both sides.
         let checks = "\n/// R1\nfn t() { assert_eq!(step(1).1, Outcome::Applied); assert_eq!(step(0).1, Outcome::Insufficient); }\n/// R2\nfn u() { assert_eq!(settle(0), Outcome::ZeroAmount); assert_eq!(settle(1), Outcome::ZeroAmount); }\n/// R3\nfn v() { assert_eq!(step(1).1, Outcome::Applied); assert_eq!(step(0).1, Outcome::Insufficient); }";
         assert!(untraced(&wanted, "(* R1 to R3 *)", spec, checks, "").is_empty());
-        // Refusals only, or one assertion, leave the requirement hollow.
         let hollow = "\n/// R1\nfn t() { assert_eq!(x, Outcome::Insufficient); }";
         assert!(untraced(&wanted, "R1 to R3", spec, hollow, "").contains(
             &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
@@ -1258,17 +1155,14 @@ mod tests {
                 "R3 is not covered by a Rust test or proof",
             ]
         );
-        // Naming outcomes through locals bound to literals exercises nothing.
         let forged = "\n/// R1\nfn t() {\n    let expected_accepting = Outcome::Applied;\n    assert_ne!(Outcome::Insufficient, expected_accepting);\n    assert_ne!(Outcome::Insufficient, expected_accepting);\n}";
         assert!(untraced(&wanted, "R1 to R3", spec, forged, "").contains(
             &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
         ));
-        // The same assertions against a live result trace the requirement.
         let live = "\n/// R1\nfn t() {\n    let got = step(1);\n    assert_eq!(got, Outcome::Applied);\n    assert_eq!(step(0), Outcome::Insufficient);\n}";
         assert!(!untraced(&wanted, "R1 to R3", spec, live, "").contains(
             &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
         ));
-        // A tautology that names two outcomes decides nothing.
         for tautology in [
             "assert_ne!(retried.is_some(), Outcome::Applied == Outcome::Insufficient);\n    assert_ne!(step(1).1, Outcome::Applied);",
             "assert_eq!(step(1).1, if Outcome::Applied == Outcome::Insufficient { Outcome::Applied } else { Outcome::Insufficient });\n    assert_ne!(step(1).1, Outcome::Applied);",
@@ -1282,8 +1176,6 @@ mod tests {
                 "accepted the tautology `{tautology}`"
             );
         }
-        // Two reachable outcomes must both be reached, not one reached and
-        // one merely refused.
         let half = "\n/// R1\nfn t() {\n    assert_eq!(step(1).1, Outcome::Applied);\n    assert_ne!(step(0).1, Outcome::Applied);\n}";
         assert!(
             untraced(&wanted, "R1 to R3", spec, half, "").contains(
@@ -1291,7 +1183,6 @@ mod tests {
             ),
             "accepted a refusal as the second outcome"
         );
-        // Without outcomes at all, an unpinned smoke test is not a trace.
         let smoke = "\n/// R1\nfn t() {\n    assert!(step(1).1.is_some());\n    assert!(step(0).1.is_some());\n}";
         assert!(
             untraced(&wanted, "R1 to R3", spec, smoke, "").contains(
@@ -1299,9 +1190,6 @@ mod tests {
             ),
             "accepted a smoke test as a trace"
         );
-        // A proof harness needs a live cover and a second side: a pin or
-        // a relation between two produced values. A cover plus a
-        // self-comparison, or a tautological assert!, is one side.
         let proof = "\n/// R1\nfn t() {\n    let before = any_account();\n    let (after, outcome) = step(before, any_command());\n    kani::cover!(outcome == Outcome::Applied, \"moves\");\n    assert_eq!(total(&before), total(&after));\n}";
         assert!(!untraced(&wanted, "R1 to R3", spec, proof, "").contains(
             &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
@@ -1319,8 +1207,6 @@ mod tests {
         let spec = "- R1. funds move\n- R2. money moves\n- R3. money moves";
         let wanted = requirements(spec).unwrap_or_default();
         let verified = "pub fn step(s: u64, c: u64) -> (u64, Outcome) { (s, Outcome::Applied) }\n";
-        // `shows` hands back a literal whatever it is given, so a
-        // comparison against it says nothing about `step`.
         let forged = "\n/// R1\nfn shows(_: Outcome) -> Outcome {\n    Outcome::Applied\n}\n/// R1\nfn t() {\n    assert_eq!(shows(step(1).1), Outcome::Applied);\n    assert_eq!(step(0).1, Outcome::Insufficient);\n}";
         assert!(
             untraced(&wanted, "R1 to R3", spec, forged, verified).contains(
@@ -1328,14 +1214,12 @@ mod tests {
             ),
             "accepted an outcome the test made up"
         );
-        // Bound from the liar, it is still a lie.
         let bound = "\n/// R1\nfn shows(_: Outcome) -> Outcome {\n    Outcome::Applied\n}\n/// R1\nfn t() {\n    let got = shows(step(1).1);\n    assert_eq!(got, Outcome::Applied);\n    assert_eq!(step(0).1, Outcome::Insufficient);\n}";
         assert!(
             untraced(&wanted, "R1 to R3", spec, bound, verified).contains(
                 &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
             )
         );
-        // The helper is fine once the verified code defines it.
         let real = "\n/// R1\nfn t() {\n    assert_eq!(shows(step(1).1), Outcome::Applied);\n    assert_eq!(step(0).1, Outcome::Insufficient);\n}";
         let with_shows =
             format!("{verified}pub fn shows(x: Outcome) -> Outcome {{ Outcome::Applied }}\n");
@@ -1345,14 +1229,12 @@ mod tests {
             ),
             "rejected a helper the verified code defines"
         );
-        // An input constructor is not a liar: it builds an `Account`.
         let constructor = "\n/// R1\nfn account(a: u64) -> Account {\n    match Account::from_parts(a, 0, 0) {\n        Some(account) => account,\n        None => unreachable!(),\n    }\n}\n/// R1\nfn t() {\n    assert_eq!(step(1).1, Outcome::Applied);\n    assert_eq!(step(0).1, Outcome::Insufficient);\n}";
         assert!(
             !untraced(&wanted, "R1 to R3", spec, constructor, verified).contains(
                 &"R1 has no accepting and refusing example in a Rust test or proof".to_owned()
             )
         );
-        // A test helper hidden in the verified sources does not count.
         let hidden = format!("{verified}\n#[cfg(test)]\nmod tests {{\n    fn shows(_: Outcome) -> Outcome {{\n        Outcome::Applied\n    }}\n}}\n");
         assert!(
             untraced(&wanted, "R1 to R3", spec, forged, &hidden).contains(
@@ -1363,7 +1245,6 @@ mod tests {
 
     #[test]
     fn a_formatted_assertion_is_still_one_assertion() {
-        // A macro spread over lines must not count twice, nor be missed.
         let spread = "\n/// R1\nfn t() {\n    assert_eq!(\n        step(1).1,\n        Outcome::Applied,\n    );\n    assert_eq!(\n        step(0).1,\n        Outcome::Insufficient,\n    );\n}";
         let spec = "- R1. funds move\n- R2. money moves\n- R3. money moves";
         let wanted = requirements(spec).unwrap_or_default();

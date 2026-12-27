@@ -1,5 +1,3 @@
-//! Runs tools. Output goes to a log file, because agents need to read it later.
-
 use crate::parse::silent;
 use std::{
     cell::Cell,
@@ -12,8 +10,6 @@ use std::{
 
 const HEARTBEAT: Duration = Duration::from_secs(30);
 
-/// Names one run inside this process. Gates can run at the same time in one
-/// process as well as in separate ones, and the log name must be unique either way.
 static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn unique_run() -> u64 {
@@ -25,9 +21,6 @@ pub struct Tool<'a> {
     pub log: &'a str,
     pub cwd: &'a Path,
     pub limit: Duration,
-    /// Read-only commands must not refresh the index, so concurrent gates
-    /// never wait on each other's optional locks. Git-only: the env var is
-    /// read by no other tool we run.
     pub no_optional_locks: bool,
 }
 
@@ -37,8 +30,6 @@ pub struct Output {
     log: RunLog,
 }
 
-/// Exit zero alone is not a pass. Keep the original until the gate has
-/// finished judging the output, even if another run replaces the stable log.
 struct RunLog {
     path: PathBuf,
     keep: Cell<bool>,
@@ -60,15 +51,9 @@ impl Drop for RunLog {
 }
 
 impl Tool<'_> {
-    /// Run to completion or to the time limit. A missing program is an error, not a skip.
-    /// `timeout` owns the child, so grandchildren such as solvers die with it.
-    /// `setpriv` ends `timeout` when `csf` itself is killed, so no orphan keeps running.
     pub fn run(&self, argv: &[&str], input: Option<&Path>) -> Result<Output, String> {
         let name = argv.first().copied().ok_or("no program to run")?;
         fs::create_dir_all(self.logs).map_err(|e| e.to_string())?;
-        // A process id and a run number keep two gates launched together from
-        // clobbering each other's evidence: `git` is one name, and its log held
-        // both failures.
         let log = self.logs.join(format!(
             "{}.{}-{}.log",
             self.log,
@@ -117,21 +102,12 @@ impl Tool<'_> {
         };
         let ok = status.success();
         let text = read(file)?;
-        // Mirror the finished log to the stable name readers expect. The pid
-        // file stays authoritative, so a concurrent gate with the same log name
-        // never truncates a run in flight. A failure keeps its own file, because
-        // that is the one the verdict names; a pass leaves only the stable copy.
         let stable = self.logs.join(format!("{}.log", self.log));
         let published = publish(&log, &stable);
         match status.code() {
-            // The log still holds the partial output, so name it.
             Some(124 | 137) => {
                 let seconds = self.limit.as_secs();
                 Err(match silent(&text) {
-                    // Proof tools queue for a machine-wide seat, and a busy
-                    // machine can spend the whole limit before the seat
-                    // arrives. Saying so keeps that apart from a proof that
-                    // ran and did not finish.
                     true => format!(
                         "`{name}` printed nothing in {seconds}s, so it may have \
                          waited the whole limit for a proof-queue seat, see {}",
@@ -153,12 +129,7 @@ impl Tool<'_> {
     }
 }
 
-/// Put one finished log at the stable name readers follow. A rename is atomic,
-/// so a reader never sees a half-copied file, and a losing race leaves the
-/// winner's whole log in place.
 fn publish(from: &Path, to: &Path) -> bool {
-    // Both parts of the name matter: the run number separates gates inside one
-    // process, and the process id separates two `csf` processes on one worktree.
     let temp = to.with_extension(format!("{}-{}.tmp", std::process::id(), unique_run()));
     if fs::copy(from, &temp)
         .and_then(|_| fs::rename(&temp, to))
@@ -177,9 +148,6 @@ fn read(mut file: File) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The periodic line for a run in progress. A tool that has printed nothing is
-/// usually queued for a machine-wide proof seat rather than working, and saying
-/// so stops a reader from taking the silence for a slow proof.
 fn beat_line(name: &str, seconds: u64, quiet: bool) -> String {
     match quiet {
         true => format!(
@@ -195,8 +163,6 @@ mod tests {
     use super::Tool;
     use std::{fs, path::PathBuf, process::Command, thread::sleep, time::Duration};
 
-    /// A fresh repo with a submodule whose index is dirty, so `git diff`
-    /// tries to take the submodule's optional `index.lock`.
     fn repo_with_dirty_submodule() -> Result<(PathBuf, PathBuf), String> {
         let scratch = std::env::temp_dir().join(format!("csf-proc-{}-", std::process::id()));
         let _ = fs::remove_dir_all(&scratch);
@@ -277,7 +243,6 @@ mod tests {
             ],
             None,
         )?;
-        // The refresh that takes the optional lock must not have run at all.
         let index_after = fs::read(&index).map_err(|e| e.to_string())?;
         assert_eq!(
             index_after, index_before,
@@ -300,14 +265,11 @@ mod tests {
         Ok(())
     }
 
-    /// A reader follows `NAME.log`. A pass must leave that copy and no pid file;
-    /// a failure must keep its own file, because the verdict names it.
     #[test]
     fn a_pass_leaves_only_the_stable_log() -> Result<(), String> {
         let scratch = std::env::temp_dir().join(format!("csf-mirror-{}-logs", std::process::id()));
         let _ = fs::remove_dir_all(&scratch);
         let cwd = std::env::temp_dir();
-        // Two runs share the log name `git`, as simultaneous gates would.
         let passing = Tool {
             logs: &scratch,
             log: "git",
@@ -349,7 +311,6 @@ mod tests {
         Ok(())
     }
 
-    /// A killed run still holds partial output, so the error must name it.
     #[test]
     fn a_timeout_names_its_log() -> Result<(), String> {
         let scratch = std::env::temp_dir().join(format!("csf-timeout-{}-logs", std::process::id()));
@@ -375,7 +336,6 @@ mod tests {
         Ok(())
     }
 
-    /// A run that printed nothing may have spent its whole limit queued.
     #[test]
     fn a_silent_timeout_names_the_proof_queue() -> Result<(), String> {
         let scratch = std::env::temp_dir().join(format!("csf-silent-{}-logs", std::process::id()));
@@ -391,8 +351,6 @@ mod tests {
         .run(&["sleep", "30"], None)
         .err()
         .ok_or("a silent run past its limit was accepted")?;
-        // verus3 and kani3 both died this way: the whole limit went on
-        // waiting for a seat, so the verdict must not read like a failed proof.
         assert!(err.contains("printed nothing in 1s"), "{err}");
         assert!(err.contains("proof-queue seat"), "{err}");
         let (_, path) = err.rsplit_once(", see ").ok_or("missing timeout log")?;
@@ -402,8 +360,6 @@ mod tests {
         Ok(())
     }
 
-    /// target-reaper prints a scratch banner before the tool starts, so a gate
-    /// queued for a seat has a log that is not empty. That is still silence.
     #[test]
     fn a_wrapper_banner_is_not_output() -> Result<(), String> {
         assert!(super::silent(""));
@@ -442,13 +398,10 @@ mod tests {
         let quiet = super::beat_line("verus", 30, true);
         assert!(quiet.contains("nothing printed yet"), "{quiet}");
         assert!(quiet.contains("proof-queue seat"), "{quiet}");
-        // A run that is printing must not be described as waiting for a seat.
         let busy = super::beat_line("kani", 60, false);
         assert_eq!(busy, "  .. kani still running after 60s");
     }
 
-    /// Two gates can run the same tool name at once. Each failure must keep its
-    /// own log, and neither may truncate the other.
     #[test]
     fn simultaneous_runs_keep_their_own_evidence() -> Result<(), String> {
         let scratch = std::env::temp_dir().join(format!("csf-race-{}-logs", std::process::id()));
@@ -500,7 +453,6 @@ mod tests {
         Ok(())
     }
 
-    /// The same chain as `run`, under a parent that gets killed.
     #[test]
     fn nothing_outlives_a_killed_parent() -> Result<(), String> {
         let nap = "86399.25";

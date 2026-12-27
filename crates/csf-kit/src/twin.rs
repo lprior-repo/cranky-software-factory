@@ -1,6 +1,3 @@
-//! End to end: the real server process, real TCP, a real file and real SIGKILL,
-//! checked step by step against an in-memory digital twin.
-
 use crate::{
     machine::Machine,
     node::{audit, Reply},
@@ -72,7 +69,6 @@ impl Server {
         Ok(())
     }
 
-    /// `Child::kill` sends SIGKILL, so the server gets no chance to tidy up.
     fn kill(&mut self) -> io::Result<()> {
         if let Some(mut child) = self.child.take() {
             child.kill()?;
@@ -113,7 +109,6 @@ fn ask(port: u16, line: &str, copies: u64, hang_up: bool) -> io::Result<Row> {
     }
 }
 
-/// Retry until answered. The server may be dead or restarting.
 fn ask_until(port: &AtomicU16, line: &str) -> Result<Row, String> {
     let mut last = String::new();
     for _ in 0..ATTEMPTS {
@@ -139,7 +134,6 @@ fn to_reply(row: &[i128]) -> Result<Reply, String> {
     })
 }
 
-/// One client in lockstep with the twin. Every reply and state is compared.
 fn lockstep<M: Machine>(
     server: &mut Server,
     rng: &mut Rng,
@@ -194,7 +188,6 @@ fn lockstep<M: Machine>(
 
 type Acked = Vec<(Row, Reply)>;
 
-/// Four unsynchronised clients while the server is being killed.
 fn concurrent<M: Machine>(
     server: &mut Server,
     rng: &mut Rng,

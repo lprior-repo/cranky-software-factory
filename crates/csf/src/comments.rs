@@ -1,11 +1,3 @@
-//! Comment detection, used by the "no comment added" rule.
-//!
-//! An opener counts only where the language really starts a comment: not
-//! inside a string literal, so a URL or a colour code is not a comment, and
-//! not inside a shell expansion, where `#` is a length or a prefix strip.
-//! A glued opener (`;//`, `;--`) still counts, because trimming a line
-//! before looking for one would let a comment hide behind a statement.
-
 use crate::rules::Source;
 
 #[derive(Clone, Copy)]
@@ -32,9 +24,6 @@ fn family(extension: &str) -> Option<Family> {
     }
 }
 
-/// The line with every string literal blanked out, so an opener that appears
-/// only inside quotes cannot be mistaken for a comment. Blanking keeps the
-/// line's length, so a boundary test still looks at the real neighbours.
 fn mask(line: &str, family: Family) -> String {
     let chars: Vec<char> = line.chars().collect();
     let mut out = chars.clone();
@@ -69,7 +58,6 @@ fn mask(line: &str, family: Family) -> String {
             at += 1;
             continue;
         }
-        // In Rust an apostrophe is usually a lifetime, not a literal.
         if quote == '\'' && matches!(family, Family::Rust) && !char_literal(&chars, at) {
             at += 1;
             continue;
@@ -98,9 +86,6 @@ fn mask(line: &str, family: Family) -> String {
     out.into_iter().collect()
 }
 
-/// End of a Rust raw string literal starting at `at`, if one does. The hash
-/// count after `r` decides how many hashes close it, so `r#"a"#` is one
-/// literal and a brace or a slash inside it is not code.
 fn raw_string(chars: &[char], at: usize) -> Option<usize> {
     let start = match chars.get(at) {
         Some('r') => at,
@@ -145,7 +130,6 @@ fn char_literal(chars: &[char], at: usize) -> bool {
     }
 }
 
-/// The opener of the first comment on an already masked line.
 fn opener(masked: &str, family: Family) -> Option<&'static str> {
     let any =
         |openers: &[&'static str]| openers.iter().find(|open| masked.contains(*open)).copied();
@@ -156,8 +140,6 @@ fn opener(masked: &str, family: Family) -> Option<&'static str> {
         Family::Cfg => any(&["\\*"]),
         Family::Lean => any(&["--", "/-"]),
         Family::Toml => any(&["#"]),
-        // `#` starts a shell comment only at the start of a word, so
-        // `${#arr[@]}`, `$#` and `16#ff` are arithmetic, not comments.
         Family::Sh => masked
             .char_indices()
             .find(|(at, c)| {
@@ -173,7 +155,6 @@ fn opener(masked: &str, family: Family) -> Option<&'static str> {
     }
 }
 
-/// Added lines that open a comment in the syntax of their own language.
 pub fn comments(added: &[Source]) -> Vec<String> {
     added
         .iter()

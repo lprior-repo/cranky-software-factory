@@ -5,7 +5,6 @@ edition = "2021"
 license = "MIT"
 description = "Deterministic shell for verified slices: WAL, sessions, simulator, real server and twin"
 
-# No dependencies on purpose. This crate is vendored into every target repository.
 [dependencies]
 
 [lints.rust]

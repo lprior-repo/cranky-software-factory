@@ -1,19 +1,9 @@
-// One slice of work to verified Rust.
-//
-// Only `certify` leads to exit, and only when `csf certify` exits 0. Reviewers
-// can send work back but cannot pass it. Running out of max_visits fails the run.
-//
-// `spec_gate` records the git tree it accepted. Every later gate compares against
-// that tree, so an agent cannot edit the specification, the lints, the simulator
-// or another slice to get through.
 digraph VerifiedSlice {
     graph [
         goal="Take the slice {{ inputs.slice }} (slices/{{ inputs.slice }}/slice.md) to a verified Rust implementation that passes: csf certify {{ inputs.slice }}",
         rankdir=LR,
         default_fidelity="compact",
-        // Proof commands wait in a machine-wide queue and the GPUs are shared.
         stall_timeout="6h",
-        // The same gate may fail many times on the way. max_visits bounds the loops.
         loop_restart_signature_limit=100,
         max_node_visits=60,
         model_stylesheet="
@@ -41,7 +31,6 @@ case \"$S\" in ''|*[!a-z0-9-]*) echo 'bad slice name'; exit 1;; esac
 for t in csf git python3 timeout java tlc lake verus cargo cargo-kani cargo-flux cargo-mutants; do
   command -v \"$t\" >/dev/null || miss \"$t is not on PATH\"
 done
-# cargo kani and cargo flux would wait in the proof queue just to print a version.
 for t in fuzz clippy fmt; do
   cargo \"$t\" --version >/dev/null 2>&1 || miss \"cargo $t\"
 done
@@ -94,7 +83,6 @@ echo '{\"context_updates\":{\"spec_verdict\":\"pending\",\"spec_tree\":\"'\"$TRE
         prompt="@prompts/fix-spec.md"
     ]
 
-    // truncate: the reviewer sees the files, not the author's account of them.
     review_spec [
         label="Independent Spec Review",
         class="review",
@@ -107,7 +95,6 @@ echo '{\"context_updates\":{\"spec_verdict\":\"pending\",\"spec_tree\":\"'\"$TRE
         prompt="@prompts/review-spec.md"
     ]
 
-    // Reviewers can write. Whatever they touched is put back to what the gate accepted.
     restore_spec [
         label="Restore Reviewed Spec",
         shape=parallelogram,
@@ -212,7 +199,6 @@ git read-tree --reset -u \"$TREE\"
 echo \"restored $TREE\""
     ]
 
-    // Fails closed: only an explicit `satisfied` from both goes forward.
     tally [
         label="Tally Verdicts",
         shape=parallelogram,
@@ -240,7 +226,6 @@ print(json.dumps({'context_updates': {'review_verdict': overall}}))
 "
     ]
 
-    // `verify` accepted this exact tree, so its seals hold here too.
     certify [
         label="csf certify",
         shape=parallelogram,
@@ -258,8 +243,6 @@ test \"$(git write-tree)\" = \"$TREE\" || { echo 'the reviewed tree changed'; ex
 csf certify {{ inputs.slice }} 2>&1"
     ]
 
-    // A full GPU queue fails a model call at once, and Fabro does not retry the node.
-    // So a failed agent waits and starts again. It never moves work forward.
     wait_write_spec  [label="Wait for GPU", shape=insulator, duration="5m"]
     wait_fix_spec    [label="Wait for GPU", shape=insulator, duration="5m"]
     wait_review_spec [label="Wait for GPU", shape=insulator, duration="5m"]

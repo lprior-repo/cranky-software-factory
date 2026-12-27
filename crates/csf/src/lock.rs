@@ -1,13 +1,9 @@
-//! Freezes the approved specification. The lock lives outside the worktree, so an
-//! implementer that edits the spec to fit its code gets caught.
-
 use crate::parse::Verdict;
 use std::{
     env, fs,
     path::{Path, PathBuf},
 };
 
-/// What is frozen: named files below one root.
 pub struct Lock<'a> {
     pub root: &'a Path,
     pub name: &'a str,
@@ -50,7 +46,6 @@ pub fn freeze(lock: &Lock) -> Verdict {
     Ok(format!("{} files frozen", lock.files.len()))
 }
 
-/// Any added, removed or edited file breaks the lock.
 pub fn check(lock: &Lock) -> Verdict {
     let locked =
         fs::read_to_string(path(lock)?).map_err(|_| "the specification was never frozen")?;

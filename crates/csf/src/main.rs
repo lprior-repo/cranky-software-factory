@@ -1,5 +1,3 @@
-//! `csf`: the gates that decide whether a slice is done.
-
 mod base;
 mod comments;
 mod gates;
@@ -72,7 +70,6 @@ const LOCKED: Gate<Slice> = Gate {
     run: gates::locked,
 };
 
-/// Run all of them even after a failure: one report beats one error per loop.
 fn run<T>(name: &str, subject: &T, chosen: &[&Gate<T>]) -> Result<(), String> {
     let mut failed = Vec::new();
     for gate in chosen {

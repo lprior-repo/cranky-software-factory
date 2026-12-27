@@ -1,5 +1,6 @@
 ## Rules
 
+- Write no code comments or doc comments. Use descriptive names and types instead. Keep requirement IDs in property, test and proof names.
 - Write only inside `slices/{{ inputs.slice }}/`. `slice.md` belongs to the user: never edit it. A gate compares everything else in the repository with its original and rejects any change (`Cargo.lock` may change).
 - Never run `csf freeze`. Never edit or replace `csf`, its lock files or its logs.
 - Do not write a file named `status.json`.

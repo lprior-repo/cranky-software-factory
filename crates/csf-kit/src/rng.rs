@@ -1,5 +1,3 @@
-//! SplitMix64. One seed fixes the whole run.
-
 #[derive(Clone, Debug)]
 pub struct Rng(u64);
 
@@ -16,7 +14,6 @@ impl Rng {
         b ^ (b >> 31)
     }
 
-    /// Uniform enough for testing. Returns 0 when `bound` is 0.
     pub fn below(&mut self, bound: u64) -> u64 {
         self.next_u64().checked_rem(bound).unwrap_or(0)
     }
@@ -25,7 +22,6 @@ impl Rng {
         self.below(100) < percent
     }
 
-    /// An amount biased towards the edges: 0, 1, `near` and its neighbours, `u64::MAX`.
     pub fn edge(&mut self, near: u64) -> u64 {
         match self.below(9) {
             0 => 0,

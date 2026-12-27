@@ -1,5 +1,3 @@
-//! Every decision the feeder makes, as plain functions over plain data. No I/O here.
-
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
@@ -10,7 +8,6 @@ const KINDS: [&str; 3] = ["task", "bug", "feature"];
 const RESERVED: [&str; 2] = ["Independent review", "Release decision"];
 const HISTORY: usize = 1000;
 
-/// One row of `bd ready --json` or `bd show --json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bead {
     pub id: String,
@@ -20,7 +17,6 @@ pub struct Bead {
     pub status: String,
     #[serde(default)]
     pub assignee: Option<String>,
-    /// 0 is the most urgent.
     #[serde(default = "least")]
     pub priority: u8,
 }
@@ -29,7 +25,6 @@ fn least() -> u8 {
     4
 }
 
-/// One row of `bd blocked --json`. It names only blockers that are not closed.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Blocked {
     pub id: String,
@@ -37,7 +32,6 @@ pub struct Blocked {
     pub blocked_by: Vec<String>,
 }
 
-/// Counts the open items that wait on an item, directly or through others.
 pub struct Graph {
     waiters: BTreeMap<String, Vec<String>>,
     open: BTreeSet<String>,
@@ -64,7 +58,6 @@ impl Graph {
         graph
     }
 
-    /// Each item counts once, and a dependency cycle ends the walk.
     pub fn unblocks(&self, id: &str) -> usize {
         let (mut seen, mut next) = (BTreeSet::from([id]), vec![id]);
         while let Some(at) = next.pop() {
@@ -110,16 +103,17 @@ impl Bead {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "end", rename_all = "snake_case")]
 pub enum End {
-    /// The result is on a local branch and waits for review. The claim stays.
     Kept {
         branch: String,
         commit: String,
         note: String,
     },
-    /// Counts against the item for this base commit.
-    Failed { reason: String },
-    /// No run was judged, so this does not count.
-    Withdrawn { reason: String },
+    Failed {
+        reason: String,
+    },
+    Withdrawn {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,7 +126,6 @@ pub struct Record {
     pub end: End,
 }
 
-/// Saved before the effect it names, so a restart knows what may have happened.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum Stage {
@@ -147,7 +140,6 @@ pub struct Current {
     pub id: String,
     pub title: String,
     pub base: String,
-    /// Label on the Fabro run. It finds a run whose id was never saved.
     pub key: String,
     pub since: u64,
     #[serde(flatten)]
@@ -158,9 +150,7 @@ pub struct Current {
 pub struct Scan {
     pub at: u64,
     pub base: String,
-    /// Best first.
     pub waiting: Vec<Waiting>,
-    /// Item id and the reason it was passed over. Epics are left out.
     pub skipped: Vec<(String, String)>,
 }
 
@@ -182,17 +172,13 @@ impl State {
     }
 }
 
-/// What the choice depends on besides the ready list.
 pub struct View<'a> {
     pub base: &'a str,
     pub prefix: &'a str,
     pub tries: usize,
     pub records: &'a [Record],
-    /// Names owned by the other campaign.
     pub owned: &'a BTreeSet<String>,
-    /// Items, without the prefix, that have a result branch in the base clone.
     pub kept: &'a BTreeSet<String>,
-    /// Ids, with or without the prefix, that go ahead of the ranking.
     pub first: &'a [String],
     pub graph: &'a Graph,
 }
@@ -206,7 +192,6 @@ fn plain(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// The campaign names a slice `aib13`, `aib13.recover` or `aib13-proof`.
 fn owner<'a>(short: &str, owned: &'a BTreeSet<String>) -> Option<&'a String> {
     owned.iter().find(|name| {
         name.strip_prefix(short)
@@ -240,7 +225,6 @@ fn objection(bead: &Bead, view: &View) -> Option<String> {
     }
 }
 
-/// Chosen items first, then by how much work each one unblocks, then by priority and id.
 pub fn scan(ready: Vec<Bead>, view: &View, at: u64) -> Scan {
     let mut found = Scan {
         at,
@@ -277,11 +261,9 @@ pub fn scan(ready: Vec<Bead>, view: &View, at: u64) -> Scan {
 pub enum Catalog {
     Fresh,
     Stale,
-    /// The commits cannot be compared here.
     Unknown,
 }
 
-/// `changed` tells whether the inputs differ between the two commits, if that is known.
 pub fn catalog(built: Option<&str>, base: &str, changed: Option<bool>) -> Catalog {
     match (built, changed) {
         (None, _) => Catalog::Stale,
@@ -298,7 +280,6 @@ pub enum Claim {
     Drop(String),
 }
 
-/// Judged on a fresh read of the item, never on the exit code of the claim.
 pub fn claimed(holder: &Holder, error: Option<&str>) -> Claim {
     match holder {
         Holder::Me => Claim::Won,
@@ -312,14 +293,12 @@ pub fn claimed(holder: &Holder, error: Option<&str>) -> Claim {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Progress {
-    /// Created, but the feeder died before Fabro started it.
     Unstarted,
     Live(String),
     Succeeded,
     Failed(String),
 }
 
-/// Only Fabro's three terminal kinds end a run. An unknown kind stays live.
 pub fn progress(kind: &str, reason: &str) -> Progress {
     match (kind, reason) {
         ("submitted", _) => Progress::Unstarted,
@@ -332,7 +311,6 @@ pub fn progress(kind: &str, reason: &str) -> Progress {
     }
 }
 
-/// Why no new run may start now.
 pub fn hold(stop: bool, free: u64, floor: u64) -> Option<String> {
     if stop {
         Some("stop file present, taking no new work".to_owned())
@@ -502,7 +480,6 @@ mod tests {
 
     #[test]
     fn ranks_by_unblocked_work_then_priority_then_id() {
-        // a holds b and c, both hold d, d holds the deferred e, and e holds f. x and y form a cycle.
         let graph = Graph::new(vec![
             blocked("p-b", "open", &["p-a"]),
             blocked("p-c", "open", &["p-a"]),

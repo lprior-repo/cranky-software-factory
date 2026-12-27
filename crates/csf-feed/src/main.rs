@@ -1,5 +1,3 @@
-//! `csf-feed`: keeps the factory supplied with one tracker item at a time.
-
 mod config;
 mod core;
 mod feed;

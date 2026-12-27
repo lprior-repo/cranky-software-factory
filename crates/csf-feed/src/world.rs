@@ -1,5 +1,3 @@
-//! The only module that talks to `bd`, `git`, `fabro` and the disk.
-
 use crate::{
     config::Config,
     core::{catalog, Bead, Blocked, Catalog},
@@ -18,9 +16,7 @@ use std::{
 const QUICK: u64 = 120;
 const NETWORK: u64 = 3600;
 const NO_PUSH: &str = "no-push";
-/// Local branch the runs start from. Not `main`, which a global Git setting may hide from clones.
 const HERE: &str = "csf-base";
-/// Marks a directory as a catalog.
 const CATALOG: &str = "aws-api.catalog";
 const UNBORN: &str = "0000000000000000000000000000000000000000";
 
@@ -54,7 +50,6 @@ impl Ran {
     }
 }
 
-/// `timeout` owns the program, so a hung tool cannot hang the feeder.
 fn run<S: AsRef<OsStr>>(
     cwd: &Path,
     seconds: u64,
@@ -107,7 +102,6 @@ pub struct Run {
     pub kind: String,
     pub reason: String,
     pub key: String,
-    /// Last commit, and the workspace that holds it.
     pub commit: Option<String>,
     pub workspace: Option<PathBuf>,
 }
@@ -141,7 +135,6 @@ impl World<'_> {
         self.0.state.join("stop").exists()
     }
 
-    /// Smallest free space, in bytes, over the configured places.
     pub fn free(&self) -> Result<u64, String> {
         let mut least = u64::MAX;
         for disk in &self.0.disks {
@@ -164,8 +157,6 @@ impl World<'_> {
         }
         Ok(least)
     }
-
-    // Tracker. Reads pass --readonly. Writes pass --sandbox, which turns off its automatic push.
 
     fn bd(&self, args: &[&str]) -> Result<Ran, String> {
         run(&self.0.tracker, QUICK, &self.0.bd, args)
@@ -216,7 +207,6 @@ impl World<'_> {
             .map(drop)
     }
 
-    /// Guarded: an item that somebody else took or closed stays as it is (exit 13).
     pub fn release(&self, id: &str) -> Result<(), String> {
         let actor = self.0.actor.as_str();
         let ran = self.bd(&[
@@ -241,8 +231,6 @@ impl World<'_> {
         }
     }
 
-    /// Everything the campaign has a ref, a candidate, an owner or a landing for.
-    /// Any part that cannot be read is an error, because a guess could double the work.
     pub fn owned(&self) -> Result<BTreeSet<String>, String> {
         let root = &self.0.campaign;
         let mut names = BTreeSet::new();
@@ -288,13 +276,10 @@ impl World<'_> {
         Ok(names)
     }
 
-    // Base clone.
-
     fn git(&self, seconds: u64, args: &[&str]) -> Result<Ran, String> {
         run(&self.0.base, seconds, &self.0.git, args)
     }
 
-    /// Put the base clone at the newest remote commit. Only called while no run is live.
     pub fn refresh(&self) -> Result<String, String> {
         let (base, branch) = (&self.0.base, &self.0.branch);
         if !base.exists() {
@@ -347,7 +332,6 @@ impl World<'_> {
         Ok(tip)
     }
 
-    /// `fabro run` may push the branch it starts from, so the push address must lead nowhere.
     fn seal(&self) -> Result<(), String> {
         self.git(QUICK, &["remote", "set-url", "--push", "origin", NO_PUSH])?
             .good("git remote set-url")?;
@@ -366,7 +350,6 @@ impl World<'_> {
         }
     }
 
-    /// Fabro takes the committed HEAD of this directory as the base of the run.
     fn rebase(&self, commit: &str) -> Result<(), String> {
         self.seal()?;
         self.git(
@@ -404,7 +387,6 @@ impl World<'_> {
         Ok(catalog(built.as_deref(), base, changed))
     }
 
-    /// Build the catalog in the base clone, which stands at `base`, then put it in place.
     pub fn build_catalog(&self, base: &str) -> Result<(), String> {
         let (place, marker) = (&self.0.catalog, self.marker());
         let [partial, old] = ["partial", "old"].map(|end| place.with_extension(end));
@@ -438,7 +420,6 @@ impl World<'_> {
             partial.as_os_str(),
         ];
         run(&self.0.base, QUICK * 5, "cp", &args)?.good("cp")?;
-        // Without the marker a half finished swap counts as stale.
         if marker.exists() {
             fs::remove_file(&marker).map_err(|e| e.to_string())?;
         }
@@ -453,7 +434,6 @@ impl World<'_> {
         self.rebase(base)
     }
 
-    /// The remote tip, without touching any clone.
     pub fn tip(&self) -> Result<String, String> {
         let name = format!("refs/heads/{}", self.0.branch);
         sha(&run(
@@ -482,7 +462,6 @@ impl World<'_> {
             .collect())
     }
 
-    /// Copy the result out of Fabro's workspace onto a new local branch.
     pub fn keep(&self, id: &str, base: &str, run: &Run) -> Result<(String, String), String> {
         let commit = sha(run
             .commit
@@ -500,7 +479,6 @@ impl World<'_> {
         .good("git fetch of the result")?;
         self.git(QUICK, &["merge-base", "--is-ancestor", base, &commit])?
             .good("the result does not build on its base, git merge-base")?;
-        // Fabro commits after every step, so only the content shows whether work was done.
         match self.git(QUICK, &["diff", "--quiet", base, &commit])? {
             Ran { code: 0, .. } => return Err("the result changes no files".to_owned()),
             Ran { code: 1, .. } => {}
@@ -518,8 +496,6 @@ impl World<'_> {
         Ok((branch, commit))
     }
 
-    // Fabro.
-
     fn fabro(&self, args: &[&str]) -> Result<Ran, String> {
         run(&self.0.base, QUICK * 5, &self.0.fabro, args)
     }
@@ -535,7 +511,6 @@ impl World<'_> {
             .collect()
     }
 
-    /// A live run of ours that the saved state does not know about.
     pub fn stray(&self) -> Result<Option<String>, String> {
         Ok(self
             .runs("csf=feed")?
@@ -578,7 +553,6 @@ impl World<'_> {
             .and_then(|l| l.first())
             .ok_or("fabro inspect printed no run")?;
         let found = Run::read(found)?;
-        // The argument is a prefix or a workflow name, so check what came back.
         if found.id == run {
             Ok(found)
         } else {
@@ -587,7 +561,6 @@ impl World<'_> {
     }
 }
 
-/// Replace a file in one step, so a crash leaves the old one or the new one.
 pub fn replace(path: &Path, text: &str) -> Result<(), String> {
     let twin = path.with_extension("new");
     let mut file = File::create(&twin).map_err(|e| e.to_string())?;

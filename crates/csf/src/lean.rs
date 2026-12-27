@@ -1,9 +1,3 @@
-//! Lean source: comments and strings erased, so a gate can judge the model
-//! itself and not what a comment, a string literal, or a printed verdict claims.
-
-/// Lean code with comments and quoted strings erased. Lean uses `/- ... -/`
-/// comments, which nest, and `--` line comments. This is deliberately separate
-/// from the Rust lexer in `rules`: the two languages erase differently.
 pub fn lean_code(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -48,10 +42,6 @@ pub fn lean_code(text: &str) -> String {
     out
 }
 
-/// Constructs that let a model print a verdict instead of proving one, or that
-/// let the kernel accept what it should reject. Judged on `lean_code` output,
-/// so a marker inside a comment or a string literal does not count, but one
-/// glued to real code does.
 pub fn forbidden(text: &str) -> Vec<&'static str> {
     let code = lean_code(text);
     let spaced: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -90,11 +80,6 @@ pub fn forbidden(text: &str) -> Vec<&'static str> {
     found
 }
 
-/// A Veil model must be a Veil module that asks the tool to prove for
-/// unbounded state, and must not carry a construct that could print a verdict
-/// or that would let the kernel accept anything. Both halves are judged on the
-/// same source: a well shaped model with `#eval` is a forgery, and a model with
-/// no `veil module` is not a model.
 pub fn model(text: &str) -> Vec<String> {
     let code = lean_code(text);
     let mut problems = Vec::new();
@@ -124,7 +109,6 @@ pub fn model(text: &str) -> Vec<String> {
     problems
 }
 
-/// `word` as a whole word: not glued into a longer identifier.
 fn has_word(code: &str, word: &str) -> bool {
     code.match_indices(word).any(|(at, _)| {
         let before = code[..at]
@@ -164,7 +148,6 @@ mod tests {
     fn a_real_model_passes_and_a_forgery_does_not() {
         let good = "module\n\npublic import Veil\n\nveil module Holds\n\nindividual value : Nat\n\nsafety [conservation] value = value\n\nset_option veil.smt.trust false\n\n#gen_spec\n\n#check_invariants\n\nend Holds\n";
         assert!(model(good).is_empty());
-        // `#eval` replaces the invariant check, so it is both missing and forbidden.
         let forged = good.replace(
             "#check_invariants",
             "#eval IO.println \"  conservation ... ✅\"",

@@ -1,5 +1,3 @@
-//! Settings. Every field has a default, and `~/` means the home directory.
-
 use serde::Deserialize;
 use std::{
     env, fs,
@@ -9,45 +7,29 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
-    /// Checkout that holds the tracker. Only `bd` and read-only `git` run here.
     pub tracker: PathBuf,
-    /// The feeder's own clone. It is reset on every refresh.
     pub base: PathBuf,
     pub remote: String,
     pub branch: String,
-    /// Prefix of tracker ids. The campaign, the workflow and result branches leave it out.
     pub prefix: String,
-    /// State of the other campaign, never written. Empty means there is none.
     pub campaign: PathBuf,
     pub state: PathBuf,
     pub workflow: PathBuf,
-    /// Verus binary that the target repository needs.
     pub verus: PathBuf,
-    /// Finished project that the workflow shows as an example.
     pub reference: PathBuf,
-    /// Generated `catalog/` of the target repository. Git ignores it, so a clone has none.
-    /// The feeder rebuilds it, and keeps the commit it was built from in a `.commit` file beside it.
     pub catalog: PathBuf,
-    /// Paths in the target repository that the catalog is made from.
     pub catalog_inputs: Vec<String>,
-    /// Commands that write `catalog/` in the base clone, one per entry, split at spaces.
     pub catalog_build: Vec<String>,
-    /// Name the claims are made under. Nobody else may use it.
     pub actor: String,
     pub bd: String,
     pub git: String,
     pub fabro: String,
-    /// Arguments that start a run. `{id}` (without the prefix), `{key}`, `{workflow}`, `{tracker}`,
-    /// `{verus}`, `{reference}` and `{catalog}` are filled in.
     pub start: Vec<String>,
-    /// Items to take ahead of the ranking, in this order, with or without the prefix.
     pub first: Vec<String>,
     pub tries: usize,
     pub poll_seconds: u64,
-    /// Below the tracker's five minute lease, because each look renews it.
     pub watch_seconds: u64,
     pub min_free_gb: u64,
-    /// Places whose free space matters.
     pub disks: Vec<PathBuf>,
 }
 
@@ -76,7 +58,6 @@ impl Default for Config {
                 "git lfs install --local",
                 "git fetch --no-tags origin fabcbd702dad135aace124ae477add0685afc99e",
                 "git lfs fetch origin fabcbd702dad135aace124ae477add0685afc99e",
-                // Forced, because a cached result would write no files into a clean clone.
                 "moon run --force aws-inventory:catalog-bootstrap",
             ]
             .map(str::to_owned)
@@ -101,7 +82,6 @@ fn expand(path: &Path, home: &Path) -> PathBuf {
         .map_or_else(|_| path.to_owned(), |rest| home.join(rest))
 }
 
-/// Resolves links in the part of the path that exists.
 fn real(path: &Path) -> PathBuf {
     match (fs::canonicalize(path), path.parent(), path.file_name()) {
         (Ok(real), _, _) => real,
@@ -115,7 +95,6 @@ impl Config {
         id.strip_prefix(&self.prefix).unwrap_or(id)
     }
 
-    /// The command line that starts a run, without the program.
     pub fn arguments(&self, id: &str, key: &str) -> Vec<String> {
         let holes = [
             ("{id}", self.short(id).to_owned()),
@@ -137,7 +116,6 @@ impl Config {
             .collect()
     }
 
-    /// The first thing a run needs that is not there.
     pub fn missing(&self) -> Option<String> {
         [&self.workflow, &self.verus, &self.reference]
             .into_iter()
@@ -184,7 +162,6 @@ impl Config {
         Ok(config)
     }
 
-    /// The base clone gets reset, so it must never touch the tracker checkout.
     fn check(&self) -> Result<(), String> {
         let (base, tracker) = (real(&self.base), real(&self.tracker));
         let paths = [
@@ -202,7 +179,6 @@ impl Config {
         if base.starts_with(&tracker) || tracker.starts_with(&base) {
             return Err("the base clone overlaps the tracker checkout".to_owned());
         }
-        // The catalog directory gets replaced.
         let catalog = real(&self.catalog);
         if [&base, &tracker]
             .iter()

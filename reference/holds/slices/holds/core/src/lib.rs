@@ -1,8 +1,3 @@
-//! Credit holds: the pure domain core.
-//!
-//! `step` is `Apply` from `tla/Spec.tla`. Verus proves it equal to `step_spec`
-//! for every `u64`. Kani checks the compiled code. The conformance gate replays
-//! every transition TLC reaches.
 #![forbid(unsafe_code)]
 
 #[allow(
@@ -16,7 +11,6 @@ mod proofs;
 use guards::{give, take};
 use vstd::prelude::*;
 
-/// An account whose three balances always sum to at most `u64::MAX`.
 #[verus_verify]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Account {
@@ -25,7 +19,6 @@ pub struct Account {
     posted: u64,
 }
 
-/// What a customer can ask for. The amount is in the smallest currency unit.
 #[verus_verify]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -44,7 +37,6 @@ pub enum Outcome {
 
 verus! {
 
-/// The type invariant. Fields are private, so only this module can break it.
 pub closed spec fn legal(s: Account) -> bool {
     s.available + s.pending + s.posted <= u64::MAX
 }
@@ -90,7 +82,6 @@ pub closed spec fn void_spec(s: Account, n: u64) -> (Account, Outcome) {
     }
 }
 
-/// `Apply` from the TLA+ spec, branch for branch.
 pub closed spec fn step_spec(s: Account, c: Command) -> (Account, Outcome) {
     match c {
         Command::Reserve(n) => if n == 0 { (s, Outcome::ZeroAmount) } else { reserve_spec(s, n) },
@@ -99,11 +90,10 @@ pub closed spec fn step_spec(s: Account, c: Command) -> (Account, Outcome) {
     }
 }
 
-} // verus!
+}
 
 #[verus_verify]
 impl Account {
-    /// A new account holding `total`, all of it available.
     #[verus_spec(r => ensures legal(r), total(r) == amount)]
     pub fn open(amount: u64) -> Self {
         Self {
@@ -113,7 +103,6 @@ impl Account {
         }
     }
 
-    /// Rebuild an account from storage. Refuses balances that no account can have.
     #[verus_spec(r => ensures r matches Some(s) ==> legal(s))]
     pub fn from_parts(available: u64, pending: u64, posted: u64) -> Option<Self> {
         let held = give(available, pending)?;
@@ -138,7 +127,6 @@ impl Account {
     }
 }
 
-/// Decide one command. Pure and total.
 #[verus_spec(r =>
     requires legal(s),
     ensures
