@@ -781,6 +781,65 @@ fn proof_gates_reject_their_defects() -> Checked {
 }
 
 #[test]
+fn repo_approval_survives_a_path_prefix_but_not_a_model_edit() -> Checked {
+    let bench = Bench::new("repo-lock")?;
+    let git = |args: &[&str]| -> Checked {
+        let result = output(Command::new("git").current_dir(&bench.project).args(args))?;
+        if !result.status.success() {
+            return Err(format!("{result:?}"));
+        }
+        Ok(())
+    };
+    git(&["init", "-q"])?;
+    git(&["add", "."])?;
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "base",
+    ])?;
+    let model = "specs/veil/holds/Model.lean";
+    make(&bench.project.join("specs/tla/holds"))?;
+    write(
+        &bench.project.join("specs/tla/holds/Spec.tla"),
+        &read(&bench.project.join(SPEC))?,
+    )?;
+    make(&bench.project.join("specs/veil/holds"))?;
+    write(&bench.project.join(model), "def n := 1\n")?;
+    let run = |args: &[&str]| output(bench.command(args).env("CSF_BASE", "HEAD"));
+    let frozen = run(&["repo", "freeze", "holds"])?;
+    assert!(frozen.status.success(), "{frozen:?}");
+    let check = || run(&["repo", "gate", "holds", "locked"]);
+    let good = check()?;
+    assert!(good.status.success(), "{good:?}");
+    let dir = bench.home.join("state/csf");
+    let file = fs::read_dir(&dir)
+        .map_err(explain(&dir))?
+        .next()
+        .ok_or("missing frozen record")?
+        .map_err(explain(&dir))?
+        .path();
+    let current = read(&file)?;
+    let legacy = current.replace(" specs/veil/", " ./specs/veil/");
+    assert_ne!(current, legacy);
+    write(&file, &legacy)?;
+    let prior = check()?;
+    assert!(prior.status.success(), "{prior:?}");
+    write(&bench.project.join(model), "def n := 2\n")?;
+    let changed = check()?;
+    assert!(!changed.status.success());
+    assert!(stdout(&changed).contains("changed after approval"));
+    assert!(stdout(&changed).contains(model));
+    assert_eq!(read(&file)?, legacy);
+    Ok(())
+}
+
+#[test]
 fn a_spec_edited_after_freeze_is_rejected() -> Checked {
     let bench = Bench::new("locked")?;
     let certify = || {

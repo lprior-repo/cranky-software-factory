@@ -127,6 +127,7 @@ fn dispatch(args: &[&str]) -> Result<(), String> {
             let find = |name: &&str| {
                 repo::GATES
                     .iter()
+                    .chain([&repo::LOCKED])
                     .find(|g| g.name == *name)
                     .ok_or_else(|| format!("unknown gate `{name}`"))
             };
