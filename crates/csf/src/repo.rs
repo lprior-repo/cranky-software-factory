@@ -906,6 +906,7 @@ fn mutants_argv(packages: &[String], diff: &str, output: &str) -> Vec<String> {
         "--no-shuffle",
         "--jobs",
         &jobs,
+        r#"--cargo-arg=--config=build.build-dir="target""#,
         "--exclude",
         "**/tests.rs",
         "--exclude",
@@ -1000,6 +1001,10 @@ mod tests {
             .and_then(|pair| pair.get(1))
             .and_then(|jobs| jobs.parse::<usize>().ok());
         assert!(jobs.is_some_and(|n| n >= 2), "{argv:?}");
+        assert!(argv
+            .iter()
+            .take_while(|arg| arg.as_str() != "--")
+            .any(|arg| arg == r#"--cargo-arg=--config=build.build-dir="target""#));
     }
 
     #[test]
