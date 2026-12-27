@@ -1,15 +1,12 @@
 -------------------------------- MODULE Spec --------------------------------
-(* Credit holds. `core` is the domain state. `sent` and `done` model a client  *)
-(* whose request may be delivered any number of times: the network duplicates, *)
-(* and the client retries after a lost reply or a crash.                       *)
 EXTENDS Naturals, Sequences
 
-CONSTANTS Total,      \* money in the account
-          MaxRequests \* requests the client will issue
+CONSTANTS Total,
+          MaxRequests
 
-VARIABLES core,       \* [available, pending, posted]
-          sent,       \* sequence of commands issued so far
-          done        \* number of requests already committed
+VARIABLES core,
+          sent,
+          done
 
 vars == <<core, sent, done>>
 
@@ -17,7 +14,6 @@ Ops == {"reserve", "post", "void"}
 Cmds == [op : Ops, amount : 0..(Total + 1)]
 Outcomes == {"applied", "zero_amount", "insufficient"}
 
-(* The whole domain rule, as one total function. Rust and Veil must equal it. *)
 Refuse(s, why) == [state |-> s, outcome |-> why]
 Accept(s) == [state |-> s, outcome |-> "applied"]
 
@@ -41,21 +37,18 @@ Genesis == [available |-> Total, pending |-> 0, posted |-> 0]
 
 Init == core = Genesis /\ sent = <<>> /\ done = 0
 
-(* The client issues its next command only after the last one committed. *)
 Issue(c) ==
   /\ Len(sent) = done
   /\ done < MaxRequests
   /\ sent' = Append(sent, c)
   /\ UNCHANGED <<core, done>>
 
-(* First delivery of the request in flight: it commits. *)
 Commit ==
   /\ Len(sent) = done + 1
   /\ core' = Apply(core, sent[done + 1]).state
   /\ done' = done + 1
   /\ UNCHANGED sent
 
-(* Any later delivery is recognised by its number and changes nothing. *)
 Redeliver ==
   /\ done > 0
   /\ UNCHANGED vars
@@ -70,11 +63,9 @@ TypeOK ==
   /\ done \in 0..MaxRequests
   /\ Len(sent) \in done..(done + 1)
 
-(* R1 *)
-Conservation == core.available + core.pending + core.posted = Total
+R1_Conservation == core.available + core.pending + core.posted = Total
 
-(* R2 to R5, stated as effects rather than by repeating Apply. *)
-Effects ==
+R2_R3_R4_R5_Effects ==
   \A c \in Cmds :
     LET r == Apply(core, c)
         t == r.state
@@ -93,19 +84,15 @@ Effects ==
        /\ r.outcome = "insufficient" =>
             c.amount > (IF c.op = "reserve" THEN core.available ELSE core.pending)
 
-(* R6 *)
-RefusalChangesNothing ==
+R6_RefusalChangesNothing ==
   \A c \in Cmds :
     Apply(core, c).outcome # "applied" => Apply(core, c).state = core
 
-(* R8. Replaying each issued command exactly once explains the state. *)
 RECURSIVE Fold(_, _)
 Fold(s, cs) == IF cs = <<>> THEN s ELSE Fold(Apply(s, Head(cs)).state, Tail(cs))
-AtMostOnce == core = Fold(Genesis, SubSeq(sent, 1, done))
+R8_AtMostOnce == core = Fold(Genesis, SubSeq(sent, 1, done))
 
-(* R7 *)
-PostedIsFinal == [][core'.posted >= core.posted]_vars
+R7_PostedIsFinal == [][core'.posted >= core.posted]_vars
 
-(* Every issued request is eventually answered. *)
 Answered == \A n \in 1..MaxRequests : (Len(sent) = n) ~> (done >= n)
 =============================================================================

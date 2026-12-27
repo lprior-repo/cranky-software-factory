@@ -1,6 +1,4 @@
 ------------------------------- MODULE Export -------------------------------
-(* Prints every transition TLC can reach, as <<"CSF", state, cmd, next, outcome>>. *)
-(* The conformance gate replays each one against the compiled Rust.               *)
 EXTENDS Spec, TLC
 
 OpCode == [reserve |-> 0, post |-> 1, void |-> 2]

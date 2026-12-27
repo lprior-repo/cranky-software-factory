@@ -2,11 +2,6 @@ module
 
 public import Veil
 
-/-! Credit holds for every amount, not just the bounded ones TLC tries.
-`total` is arbitrary. Each action mirrors one branch of `Apply` in `Spec.tla`.
-The amount is picked inside the action because Veil enumerates action arguments
-and `Nat` is infinite. -/
-
 veil module Holds
 
 immutable individual total : Nat
@@ -49,7 +44,6 @@ action void {
   assert before ≤ posted
 }
 
--- R1. The assertions above are R7: posted money is final.
 safety [conservation] available + pending + posted = total
 
 set_option veil.smt.trust false
