@@ -259,17 +259,31 @@ echo \"restored $2\""
         output_schema="routing",
         script="import json, sys
 
-results = {r.get('id'): r for r in json.load(sys.stdin)}
+results = json.load(sys.stdin)
 verdicts = []
 for who in ('red_team', 'judge'):
-    result = results.get(who) or {}
-    said = result.get('context_updates') or {}
-    verdict = said.get(who + '_verdict')
-    if result.get('status') != 'succeeded' or verdict not in ('satisfied', 'rejected'):
-        verdict = 'missing'
+    votes = []
+    findings = []
+    for result in results:
+        if result.get('id') != who:
+            continue
+        said = result.get('context_updates') or {}
+        vote = said.get(who + '_verdict')
+        if vote != 'rejected' and result.get('status') != 'succeeded':
+            vote = 'missing'
+        votes.append(vote)
+        finding = said.get(who + '_findings')
+        if finding:
+            findings.append(finding)
+    verdict = 'missing'
+    if 'rejected' in votes:
+        verdict = 'rejected'
+    elif votes == ['satisfied']:
+        verdict = 'satisfied'
     verdicts.append(verdict)
     print('## ' + who + ': ' + verdict)
-    print(said.get(who + '_findings') or '(no findings)')
+    for finding in findings or ['(no findings)']:
+        print(finding)
 
 overall = next((v for v in ('rejected', 'missing') if v in verdicts), 'satisfied')
 print(json.dumps({'context_updates': {'review_verdict': overall}}))

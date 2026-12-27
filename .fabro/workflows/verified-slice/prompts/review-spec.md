@@ -19,12 +19,12 @@ Read only. Do not edit files in the repository. To test an idea, copy the `tla` 
 
 Reject only for a concrete defect: name the requirement, the file and the line, and what goes wrong. Style and preferences are not defects. If you find no concrete defect, be satisfied.
 
-End your reply with one JSON object and nothing after it.
+A completed review has outcome `succeeded` even when you reject the change. Put the decision in `spec_verdict`, not in `outcome`. End your reply with one JSON object and nothing after it.
 
 If satisfied:
 
-{"context_updates": {"spec_verdict": "satisfied", "spec_findings": ""}}
+{"outcome": "succeeded", "context_updates": {"spec_verdict": "satisfied", "spec_findings": ""}}
 
 If not:
 
-{"context_updates": {"spec_verdict": "rejected", "spec_findings": "1. R3, Spec.tla line 40: what is wrong, an example that shows it, and what must be true instead."}}
+{"outcome": "succeeded", "context_updates": {"spec_verdict": "rejected", "spec_findings": "1. R3, Spec.tla line 40: what is wrong, an example that shows it, and what must be true instead."}}

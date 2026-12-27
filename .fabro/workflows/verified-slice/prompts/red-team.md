@@ -17,12 +17,12 @@ Pass `timeout_ms` to every shell command. The default is 10 seconds and the limi
 
 Reject only for a problem you can demonstrate: give the file and line, the input or change, and what happens. If your attacks fail, be satisfied.
 
-End your reply with one JSON object and nothing after it.
+A completed review has outcome `succeeded` even when you reject the change. Put the decision in `red_team_verdict`, not in `outcome`. End your reply with one JSON object and nothing after it.
 
 If satisfied:
 
-{"context_updates": {"red_team_verdict": "satisfied", "red_team_findings": ""}}
+{"outcome": "succeeded", "context_updates": {"red_team_verdict": "satisfied", "red_team_findings": ""}}
 
 If not:
 
-{"context_updates": {"red_team_verdict": "rejected", "red_team_findings": "1. core/src/lib.rs line 80: the attack, what happened, what must happen."}}
+{"outcome": "succeeded", "context_updates": {"red_team_verdict": "rejected", "red_team_findings": "1. core/src/lib.rs line 80: the attack, what happened, what must happen."}}

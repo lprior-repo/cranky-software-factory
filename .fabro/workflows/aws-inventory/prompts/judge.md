@@ -23,12 +23,12 @@ Read only. Do not edit files, do not run `csf`, do not push, do not call AWS, an
 
 Reject for a missing criterion, a wrong behaviour, a broken house rule, or code a maintainer would have to rewrite. Give the file, the line and what must change. Small matters of taste are not a reason. If you find no such defect, be satisfied.
 
-End your reply with one JSON object and nothing after it.
+A completed review has outcome `succeeded` even when you reject the change. Put the decision in `judge_verdict`, not in `outcome`. End your reply with one JSON object and nothing after it.
 
 If satisfied:
 
-{"context_updates": {"judge_verdict": "satisfied", "judge_findings": ""}}
+{"outcome": "succeeded", "context_updates": {"judge_verdict": "satisfied", "judge_findings": ""}}
 
 If not:
 
-{"context_updates": {"judge_verdict": "rejected", "judge_findings": "1. Criterion 4, crates/assessment/src/x.rs line 30: what is wrong and what must change."}}
+{"outcome": "succeeded", "context_updates": {"judge_verdict": "rejected", "judge_findings": "1. Criterion 4, crates/assessment/src/x.rs line 30: what is wrong and what must change."}}
