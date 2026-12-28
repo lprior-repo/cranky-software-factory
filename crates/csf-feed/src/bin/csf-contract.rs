@@ -15,10 +15,16 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             "brief" | "tally" => brief::run(args),
             "batch" => batch::run(rest),
             "integrity" => integrity::run(rest),
+            "titania-base" if rest.is_empty() => {
+                println!("{}", titania::upstream().map_err(|e| e.to_string())?);
+                Ok(())
+            }
             "titania" => titania::run(rest),
             _ => Err(format!("unknown contract: {name}")),
         },
-        None => Err("provide a contract: brief, tally, batch, integrity or titania".into()),
+        None => Err(
+            "provide a contract: brief, tally, batch, integrity, titania-base or titania".into(),
+        ),
     }
 }
 

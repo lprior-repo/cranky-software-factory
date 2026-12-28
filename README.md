@@ -161,7 +161,14 @@ fabro --no-upgrade-check run --environment local \
   "$FACTORY/.fabro/workflows/titania/workflow.toml"
 ```
 
-This runs Moon CI with `--force`, requires all 29 tasks including release,
+The worker checks a private clone under `/var/tmp` so parent Cargo settings
+and remapped directory owners cannot affect the release proof. It prints the
+evidence path, removes the remote, and uses the Titania pin in `sources.tsv`
+as the local comparison base. An independent policy check rejects unapproved
+changes to protected files or existing tests before running candidate code.
+Review its report under `.titania/out/factory-policy/` in that private clone.
+
+After policy clearance, this runs Moon CI with `--force`, requires all 29 tasks including release,
 checks fresh test results, and validates both production proof receipts against
 their recorded inputs. It neither migrates the tracker nor claims a ticket.
 

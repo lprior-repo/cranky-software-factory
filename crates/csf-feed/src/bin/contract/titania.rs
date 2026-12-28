@@ -6,6 +6,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
+pub(super) fn upstream() -> io::Result<&'static str> {
+    include_str!("../../../../csf/sources.tsv")
+        .lines()
+        .find_map(|row| row.strip_prefix("titania\t"))
+        .and_then(|fields| fields.split('\t').nth(1))
+        .filter(|v| v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| io::Error::other("Missing Titania source pin"))
+}
+
 const REQUIRED: [&str; 29] = [
     "fetch-locked",
     "fmt",
@@ -179,6 +188,18 @@ fn passed_tests(log: &str) -> io::Result<u64> {
 
 fn verify(tree: &str, root: &Path, scratch: &Path) -> io::Result<Value> {
     require_tree(tree)?;
+    let base = upstream()?;
+    output(Command::new("git").args(["merge-base", "--is-ancestor", base, "HEAD"]))?;
+    if output(Command::new("git").args(["rev-parse", "refs/remotes/origin/main"]))? != base {
+        return Err(io::Error::other(
+            "Titania worker base differs from the pinned upstream",
+        ));
+    }
+    let original = output(Command::new("git").args(["rev-parse", &format!("{base}^{{tree}}")]))?;
+    if tree != original {
+        super::integrity::check(base, tree, Path::new(".titania/out/factory-policy"))
+            .map_err(io::Error::other)?;
+    }
     let verus = root.join("verus");
     if !root.is_absolute()
         || !verus.is_file()
@@ -194,7 +215,10 @@ fn verify(tree: &str, root: &Path, scratch: &Path) -> io::Result<Value> {
     }
     let moon = || {
         let mut cmd = Command::new("moon-agent");
-        cmd.env("TITANIA_VERUS_ROOT", root).env("TMPDIR", scratch);
+        cmd.env("TITANIA_VERUS_ROOT", root)
+            .env("TMPDIR", scratch)
+            .env_remove("TITANIA_APPROVE")
+            .env_remove("TITANIA_BASE");
         cmd
     };
     if !moon()
@@ -239,7 +263,9 @@ fn verify(tree: &str, root: &Path, scratch: &Path) -> io::Result<Value> {
         .collect::<io::Result<Vec<_>>>()?;
     validate(&serde_json::from_slice(&fs::read(report)?)?, &verdicts)?;
     let passed = passed_tests(&fs::read_to_string(tests)?)?;
-    Ok(json!({"tree":tree,"required_tasks":REQUIRED.len(),"passed":passed,"proofs":verdicts}))
+    Ok(
+        json!({"base":base,"tree":tree,"required_tasks":REQUIRED.len(),"passed":passed,"proofs":verdicts}),
+    )
 }
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {

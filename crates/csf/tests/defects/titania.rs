@@ -49,6 +49,22 @@ fn git(dir: &Path, args: &[&str]) -> Checked<String> {
 }
 
 #[test]
+fn titania_self_check_keeps_the_trusted_base_out_of_child_tests() -> Checked {
+    let graph = include_str!("../../../../.fabro/workflows/titania/workflow.fabro");
+    let script = graph.replace("\\\"", "\"");
+    let (setup, _) = script
+        .split_once("exec csf-contract titania ")
+        .ok_or("missing native worker")?;
+    assert!(setup.contains("mktemp -d /var/tmp/titania-worker."));
+    assert!(setup.contains("git remote remove origin"));
+    assert!(setup.contains("unset TITANIA_APPROVE TITANIA_BASE"));
+    assert!(setup.contains("BASE=$(csf-contract titania-base)"));
+    assert!(setup.contains("$BASE:refs/remotes/origin/main"));
+    assert!(!setup.contains("export TITANIA_BASE"));
+    Ok(())
+}
+
+#[test]
 fn titania_blocks_changed_and_deleted_tests_at_both_gates() -> Checked {
     if !env::var("CSF_PROOF_DEFECTS").is_ok_and(|v| {
         v.split(',')
@@ -118,5 +134,18 @@ fn titania_blocks_changed_and_deleted_tests_at_both_gates() -> Checked {
             }
         }
     }
+    let protected = dir.join(".moon/tasks");
+    make(&protected)?;
+    write(&protected.join("all.yml"), "tasks: {}\n")?;
+    git(dir, &["add", "tests", ".moon"])?;
+    let tree = git(dir, &["write-tree"])?;
+    let out =
+        output(
+            Command::new("csf-contract")
+                .current_dir(dir)
+                .args(["integrity", &base, &tree]),
+        )?;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("INTEGRITY_PROTECTED_FILE"));
     Ok(())
 }

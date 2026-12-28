@@ -247,7 +247,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let [base, tree] = args else {
         return Err("usage: csf-contract integrity BASE TREE".into());
     };
-    let logs = Path::new(".csf/logs/titania");
+    check(base, tree, Path::new(".csf/logs/titania"))
+}
+
+pub(super) fn check(base: &str, tree: &str, logs: &Path) -> Result<(), String> {
     fs::create_dir_all(logs).map_err(|e| format!("FAIL titania: {e}"))?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

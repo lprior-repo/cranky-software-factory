@@ -14,7 +14,15 @@ MOON_DIR={{ inputs.moon_dir }}
 case \"$MOON_DIR\" in /*) test -x \"$MOON_DIR/moon\" ;; *) exit 1 ;; esac
 export PATH=\"$MOON_DIR:$PATH\"
 moon --version
-exec bwrap --bind / / --dev /dev --bind \"$PWD\" /mnt --chdir /mnt --setenv PWD /mnt -- csf-contract titania {{ inputs.tree }} {{ inputs.verus_root }}"
+ROOT=$(mktemp -d /var/tmp/titania-worker.XXXXXXXX)
+echo \"Titania evidence: $ROOT/work\"
+git clone -q --no-hardlinks -- . \"$ROOT/work\"
+cd \"$ROOT/work\"
+git remote remove origin
+unset TITANIA_APPROVE TITANIA_BASE
+BASE=$(csf-contract titania-base)
+git fetch --quiet --no-tags --no-write-fetch-head . \"$BASE:refs/remotes/origin/main\"
+exec csf-contract titania {{ inputs.tree }} {{ inputs.verus_root }}"
     ]
     start -> verify -> exit
 }
