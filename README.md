@@ -97,11 +97,38 @@ systemctl --user enable --now csf-feed.service
 csf-feed --config ~/.local/share/csf/feeder.toml status
 ```
 
-`status` shows the age of the last scan. An active service can be waiting for
-a tracker. Check `journalctl --user -u csf-feed.service` for the reason.
-Create `~/.local/state/csf-feed/stop` to pause new claims without abandoning a
-running job. Remove the stop file to resume. Restart the feeder after editing
-its configuration. Results stay on local `factory/*` branches for review.
+### Leaving the feeder unattended
+
+`status` shows the current item and the age of the last queue scan. Use `plan`
+with the same `--config` for a fresh, read-only list of eligible items. Count
+those items, not the `unblocks` numbers. Those count downstream dependencies,
+including indirect ones that may still have other blockers. The feeder keeps
+successful results on local `factory/*` branches for review. It does not close
+their tickets or automatically make dependent work ready.
+
+The shipped configuration checks an active run every 30 seconds and polls an
+empty queue every 60 seconds. An active service can also be waiting for a
+tracker. Check `journalctl --user -u csf-feed.service` for the reason. Before
+logging out, check `loginctl show-user "$USER" -p Linger` for `Linger=yes`.
+
+Stopping a separate status watcher leaves both Fabro and the feeder running.
+To pause **new claims** instead, create `~/.local/state/csf-feed/stop`. The
+current job continues. Remove the stop file to resume. Restart the feeder
+after editing its configuration.
+
+## Reviewing a batch specification
+
+Before freezing a model, compare its verdict with the brief, not just the
+bucket totals. For example, if unknown evidence must prevent success, try a
+valid row worth 10 followed by an unknown row worth 0. The unknown bucket
+must be present with one row and the batch must not succeed. Reverse the rows
+to catch a verdict that depends on the last row. Then submit a clean batch to
+check that rejection does not carry over to the next call.
+
+Check the same cases in TLA+, Veil and the public caller using the shared
+classifier. A proof of the per-row decision alone does not establish the batch
+verdict or what the caller publishes. Record any disagreement with the exact
+revision and failing input for review, even when the configured gates pass.
 
 ## Start a slice
 
