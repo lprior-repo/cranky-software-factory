@@ -1,6 +1,7 @@
 use super::{make, output, repo_bench, stdout, write, Checked};
-use std::{env, path::Path, process::Command};
+use std::{env, process::Command};
 
+const GUARD: &str = r#"csf-contract batch \"$ID\" \"$TREE\" 2>&1"#;
 const MODEL: &str = include_str!("AssessmentAib16.tla");
 const GRAPH: &str = include_str!("../../../../.fabro/workflows/aws-inventory/workflow.fabro");
 
@@ -20,24 +21,18 @@ fn replay(model: &str, name: &str) -> Checked<String> {
     git(&["add", "specs"])?;
     let tree = git(&["write-tree"])?;
     write(&path, "not the sealed model")?;
-    let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/holds");
     let guard = GRAPH
         .split_once("    spec_gate [")
         .and_then(|(_, node)| node.split_once("    fix_spec ["))
-        .and_then(|(gate, _)| {
-            gate.lines()
-                .find(|line| line.contains("contracts/check.py"))
-        })
+        .and_then(|(gate, _)| gate.lines().find(|line| line.contains(GUARD)))
         .ok_or("spec_gate must check the independent contract")?
-        .replace("{{ inputs.reference }}", "\"$REFERENCE\"")
         .replace("\\\"", "\"");
     let checked = output(
         Command::new("sh")
             .args(["-ec", &format!("{guard}\necho sealed")])
             .current_dir(&bench.project)
             .env("ID", "aib16")
-            .env("TREE", tree)
-            .env("REFERENCE", reference),
+            .env("TREE", tree),
     )?;
     let text = stdout(&checked);
     assert_eq!(
@@ -52,7 +47,7 @@ fn replay(model: &str, name: &str) -> Checked<String> {
 fn spec_gate_routes_contract_failures_to_repair() -> Checked {
     let (_, start) = GRAPH.split_once("    spec_gate [").ok_or("spec_gate")?;
     let (gate, _) = start.split_once("    fix_spec [").ok_or("fix_spec")?;
-    let (_, after) = gate.split_once("contracts/check.py").ok_or("no contract")?;
+    let (_, after) = gate.split_once(GUARD).ok_or("no contract")?;
     assert!(after.contains("spec_seal"));
     assert!(GRAPH.contains("spec_gate -> fix_spec"));
     Ok(())
