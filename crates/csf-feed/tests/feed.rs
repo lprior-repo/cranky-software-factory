@@ -11,6 +11,14 @@ use std::{
 type Outcome = Result<(), Box<dyn Error>>;
 
 const BD: &str = r#"#!/bin/sh
+priority=4
+if [ -d "$WORLD/reserve" ]; then
+  case "$PWD" in
+    "$WORLD/tracker") ;;
+    "$WORLD/reserve") priority=0; WORLD=$PWD ;;
+    *) exit 12 ;;
+  esac
+fi
 cd "$WORLD" && echo "bd $*" >> log
 me=nobody
 while :; do case $1 in
@@ -19,7 +27,7 @@ while :; do case $1 in
   *) break ;;
 esac; done
 row() { IFS='|' read -r status who kind title < "items/$1"
-  printf '{"id":"%s","title":"%s","issue_type":"%s","status":"%s","assignee":"%s"}' "$1" "$title" "$kind" "$status" "$who"; }
+  printf '{"id":"%s","title":"%s","issue_type":"%s","status":"%s","assignee":"%s","priority":%s}' "$1" "$title" "$kind" "$status" "$who" "$priority"; }
 put() { IFS='|' read -r _ _ kind title < "items/$1"; echo "$2|$3|$kind|$title" > "items/$1"; }
 case $1 in
   where) cat identity ;;
@@ -543,3 +551,6 @@ fn run_waits_for_a_tracker_then_drains_in_order() -> Outcome {
 
 #[path = "feed/parallel.rs"]
 mod parallel;
+
+#[path = "feed/reserve.rs"]
+mod reserve;
