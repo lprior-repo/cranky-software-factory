@@ -64,6 +64,12 @@ fn r2_matching_preserves_both_values() {
     )?;
     let other = root.join("tests/other.rs");
     write(&other, OTHER)?;
+    for n in 1..=14 {
+        write(
+            &root.join(format!("tests/group{n}.rs")),
+            "#[test]\nfn r1_local_is_true() { assert!(fixture::local(true)); }\n",
+        )?;
+    }
     let run = || {
         output(
             bench

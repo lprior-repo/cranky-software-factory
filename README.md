@@ -183,6 +183,27 @@ After policy clearance, this runs Moon CI with `--force`, requires all 29 tasks 
 checks fresh test results, and validates both production proof receipts against
 their recorded inputs. It neither migrates the tracker nor claims a ticket.
 
+## Repository mutation checks
+
+For a single changed library with at least 16 `tests/*.rs` files including
+`tests/<id>.rs`, the `mutants` gate lists
+the complete mutation set for the diff, checks an unmodified baseline, then
+runs the library and matching integration tests first. A failing test already
+detects that mutation. Every other mutation, including one that did not build,
+goes to the full package suite. The normal `test` gate still runs unchanged.
+Other package layouts use the full suite from the start.
+
+Both passes share the original 180-minute limit. Missing, repeated or
+unexpected results, timeouts, final survivors and zero catches fail the gate.
+Each staged run reports a fresh directory under `.csf/mutants/`. Compare
+`focus/mutants.out/caught.txt` with the remaining results in `full/mutants.out/`
+when present. Do not count the first pass's misses or compile failures twice.
+Exercise the fallback and a deliberately surviving mutation with:
+
+```sh
+CSF_PROOF_DEFECTS=mutants cargo test -p csf --test defects mutation::
+```
+
 ## Reviewing a batch specification
 
 Before freezing a model, compare its verdict with the brief, not just the

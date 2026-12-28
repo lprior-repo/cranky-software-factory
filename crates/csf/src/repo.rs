@@ -847,6 +847,8 @@ fn linked(c: &Change) -> Verdict {
     none(problems, "every proof reads production code")
 }
 
+mod mutation;
+
 fn mutants(c: &Change) -> Verdict {
     let root = absolute(&c.root)?;
     let (diff, output) = (root.clone() + "/.csf/change.diff", root + "/.csf/mutants");
@@ -874,7 +876,14 @@ fn mutants(c: &Change) -> Verdict {
         text.push_str(&format!("diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{count} @@\n{lines}"));
     }
     fs::write(&diff, text).map_err(|e| e.to_string())?;
-    let packages: Vec<String> = c.packages()?.into_iter().map(|(_, p)| p).collect();
+    let changed = c.packages()?;
+    if let [(dir, package)] = changed.as_slice() {
+        let path = c.root.join(dir);
+        if mutation::large_library(&path, &c.id) {
+            return mutation::staged(c, package, &diff, &output);
+        }
+    }
+    let packages: Vec<String> = changed.into_iter().map(|(_, p)| p).collect();
     let argv = mutants_argv(&packages, &diff, &output);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let out = c.exec("mutants", &c.root, 180 * MINUTE, &argv)?;
@@ -889,6 +898,12 @@ fn mutants(c: &Change) -> Verdict {
 }
 
 fn mutants_argv(packages: &[String], diff: &str, output: &str) -> Vec<String> {
+    let mut argv = mutation_command(packages, diff, output, &mutant_jobs());
+    argv.extend(["--baseline", "skip", "--", "--locked"].map(str::to_owned));
+    argv
+}
+
+fn mutation_command(packages: &[String], diff: &str, output: &str, jobs: &str) -> Vec<String> {
     let mut argv: Vec<String> = ["cargo", "mutants", "--in-diff", diff]
         .into_iter()
         .map(str::to_owned)
@@ -897,7 +912,6 @@ fn mutants_argv(packages: &[String], diff: &str, output: &str) -> Vec<String> {
         argv.push("-p".to_owned());
         argv.push(package.clone());
     }
-    let jobs = mutant_jobs();
     let fixed = [
         "--output",
         output,
@@ -905,7 +919,7 @@ fn mutants_argv(packages: &[String], diff: &str, output: &str) -> Vec<String> {
         "never",
         "--no-shuffle",
         "--jobs",
-        &jobs,
+        jobs,
         r#"--cargo-arg=--config=build.build-dir="target""#,
         "--exclude",
         "**/tests.rs",
@@ -915,12 +929,8 @@ fn mutants_argv(packages: &[String], diff: &str, output: &str) -> Vec<String> {
         "**/proofs.rs",
         "--exclude",
         "**/proofs/**",
-        "--baseline",
-        "skip",
         "--timeout",
         "600",
-        "--",
-        "--locked",
     ];
     argv.extend(fixed.into_iter().map(str::to_owned));
     argv

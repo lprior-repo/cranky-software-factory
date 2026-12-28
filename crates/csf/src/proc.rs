@@ -25,6 +25,7 @@ pub struct Tool<'a> {
 }
 
 pub struct Output {
+    pub code: Option<i32>,
     pub ok: bool,
     pub text: String,
     log: RunLog,
@@ -117,7 +118,8 @@ impl Tool<'_> {
                 })
             }
             Some(126 | 127) => Err(format!("`{name}` is not installed")),
-            _ => Ok(Output {
+            code => Ok(Output {
+                code,
                 ok,
                 text,
                 log: RunLog {
