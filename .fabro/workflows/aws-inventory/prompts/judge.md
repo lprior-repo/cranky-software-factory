@@ -10,6 +10,8 @@ For each acceptance criterion, find and write down:
 
 A criterion with one of these missing is a defect. Read the test or proof itself: a name is not evidence.
 
+For batch or classifier work, trace the production caller through the classifier to the reported aggregate. Require proof of the aggregate rule and caller tests that check row and batch results separately for a known row and a zero-value unknown row in both orders, then clean recovery. Helper-only evidence is insufficient.
+
 Then judge the change:
 
 - Does it do all of the item, and nothing else?

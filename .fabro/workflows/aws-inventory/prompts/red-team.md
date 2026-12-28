@@ -11,6 +11,7 @@ Attack these:
 5. Edges: zero, maximum, both sides of each threshold, overflow, duplicates.
 6. Tests that cannot fail.
 7. Regressions in the callers that this change touches.
+8. For batch or classifier work, exercise the production caller with a known row and a zero-value unknown row in both orders, then a clean batch. Check row classifications separately from the aggregate. Try bypassing the classifier, dropping zero-value rows, overwriting earlier evidence or carrying unknown state into the next batch. Would helper proofs still pass with a broken aggregate?
 
 Try your attacks for real, on a copy: make a directory with `mktemp -d`, run `git archive HEAD | tar -x -C` into it, copy `catalog/` and `.local/aws-models/` there with `cp -a --reflink=auto` because builds need them, and write tests or break the code there. If you break a criterion in the copy and the tests still pass, that is a finding. Do not edit files in this repository, do not run `csf`, do not push, do not call AWS, and stay out of `{{ inputs.tracker }}`. Builds and proof tools wait in shared queues: do not kill or bypass them.
 

@@ -15,6 +15,7 @@ Then check the whole:
 
 5. Do the TLA+ module and `Model.lean` describe the same rule?
 6. Does the model fit the real code, or a simpler problem? Does it leave out anything the brief asks for?
+7. For batch or classifier work, derive expected results from the brief. Trace a full mixed batch in both models with a zero-value unknown row before and after a known row, then a clean batch. Do the invariants distinguish each row's classification from the batch result, reject lost unknown evidence in either order and require clean recovery?
 
 Read only. Do not edit files in the repository, do not push, do not call AWS, and stay out of `{{ inputs.tracker }}`. Pass `timeout_ms` to every shell command: the default is 10 seconds.
 
