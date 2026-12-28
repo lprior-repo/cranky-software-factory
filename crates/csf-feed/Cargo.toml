@@ -4,7 +4,7 @@ default-run = "csf-feed"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Keeps the factory supplied with one tracker item at a time"
+description = "Dispatches eligible tracker items to bounded parallel Fabro runs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

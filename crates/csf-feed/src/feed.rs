@@ -1,7 +1,7 @@
 use crate::{
     config::Config,
     core::{
-        claimed, hold, progress, scan, Catalog, Claim, Current, End, Graph, Holder, Progress,
+        claimed, hold, progress, scan, Bead, Catalog, Claim, Current, End, Graph, Holder, Progress,
         Record, Scan, Stage, State, View,
     },
     world::{replace, World},
@@ -10,7 +10,7 @@ use std::{
     fs::{self, File, TryLockError},
     path::PathBuf,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub struct Feed<'a> {
@@ -36,7 +36,10 @@ pub fn load(config: &Config) -> Result<State, String> {
         return Ok(State::default());
     }
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    let state: State =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    state.validate()?;
+    Ok(state)
 }
 
 fn lock(config: &Config) -> Result<Option<File>, String> {
@@ -66,7 +69,9 @@ fn survey(config: &Config, world: &World, base: &str, state: &State) -> Result<S
         first: &config.first,
         graph: &graph,
     };
-    Ok(scan(world.ready()?, &view, world.now()))
+    let mut ready = world.ready()?;
+    ready.retain(|bead| !state.active().any(|job| job.id == bead.id));
+    Ok(scan(ready, &view, world.now()))
 }
 
 pub fn plan(config: &Config) -> Result<String, String> {
@@ -75,6 +80,11 @@ pub fn plan(config: &Config) -> Result<String, String> {
     let base = world.tip()?;
     let found = survey(config, &world, &base, &state)?;
     let mut out = vec![format!("base     {base}")];
+    out.push(format!(
+        "slots    {}/{}",
+        state.active().count(),
+        config.max_parallel
+    ));
     let held = hold(
         world.stopped(),
         world.free()?,
@@ -137,6 +147,7 @@ impl<'a> Feed<'a> {
     }
 
     fn save(&mut self, message: impl Into<String>) -> Result<(), String> {
+        self.state.validate()?;
         let message = message.into();
         if message != self.state.message {
             println!("{message}");
@@ -156,47 +167,92 @@ impl<'a> Feed<'a> {
     }
 
     pub fn run(&mut self, once: bool) -> Result<(), String> {
+        if once {
+            return self.once();
+        }
+        let mut poll = Instant::now();
         loop {
-            let busy = self.state.current.is_some();
-            let pace = match self.step() {
-                Ok(pace) => pace,
-                Err(why) if once && self.state.current.is_none() => return Err(why),
-                Err(why) => {
-                    self.save(format!("will retry: {why}"))?;
-                    Pace::Wait
+            let jobs: Vec<_> = self.state.active().map(|c| c.id.clone()).collect();
+            let mut retry = false;
+            for id in &jobs {
+                if let Err(why) = self.advance(id) {
+                    self.state.notices.insert(id.clone(), why.clone());
+                    self.save(format!("will retry {id}: {why}"))?;
+                    retry = true;
+                } else if !self.state.active().any(|c| &c.id == id)
+                    && self
+                        .state
+                        .records
+                        .last()
+                        .is_some_and(|record| !matches!(record.end, End::Kept { .. }))
+                {
+                    retry = true;
                 }
+            }
+            let active = self.state.active().count();
+            if !retry
+                && active < self.config.max_parallel
+                && (active < jobs.len() || Instant::now() >= poll)
+            {
+                if let Err(why) = self.fill(self.config.max_parallel - active, false) {
+                    self.save(format!("will retry: {why}"))?;
+                }
+                poll = Instant::now()
+                    .checked_add(Duration::from_secs(self.config.poll_seconds))
+                    .ok_or("poll interval is too large")?;
+            } else if !retry {
+                self.save(format!(
+                    "watching {active}/{} jobs",
+                    self.config.max_parallel
+                ))?;
+            }
+            let wait = if self.state.current.is_none() {
+                self.config.poll_seconds
+            } else {
+                self.config.watch_seconds
             };
-            if once && self.state.current.is_none() && (busy || pace == Pace::Wait) {
+            thread::sleep(Duration::from_secs(wait));
+        }
+    }
+
+    fn once(&mut self) -> Result<(), String> {
+        if self.state.current.is_none() {
+            self.fill(1, true)?;
+        }
+        let Some(id) = self.state.current.as_ref().map(|job| job.id.clone()) else {
+            return Ok(());
+        };
+        loop {
+            if let Err(why) = self.advance(&id) {
+                self.save(format!("will retry: {why}"))?;
+            }
+            if !self.state.active().any(|job| job.id == id) {
                 return match self.state.records.last() {
                     Some(Record {
                         end: End::Kept { .. },
                         ..
-                    }) if busy => Ok(()),
-                    Some(last) if busy => Err(format!("{} was not kept, see status", last.id)),
-                    _ => Ok(()),
+                    }) => Ok(()),
+                    _ => Err(format!("{id} was not kept, see status")),
                 };
             }
-            if pace == Pace::Wait {
-                let live = self.state.current.is_some();
-                let seconds = if live {
-                    self.config.watch_seconds
-                } else {
-                    self.config.poll_seconds
-                };
-                thread::sleep(Duration::from_secs(seconds));
-            }
+            thread::sleep(Duration::from_secs(self.config.watch_seconds));
         }
     }
 
-    fn step(&mut self) -> Result<Pace, String> {
-        let Some(current) = self.state.current.clone() else {
-            return self.pick();
-        };
-        match current.stage.clone() {
-            Stage::Claiming => self.claim(current),
-            Stage::Launching => self.launch(current),
-            Stage::Running { run } => self.watch(current, run),
-            Stage::Settling { run, end } => self.settle(current, run, end),
+    fn advance(&mut self, id: &str) -> Result<(), String> {
+        loop {
+            let Some(current) = self.state.active().find(|c| c.id == id).cloned() else {
+                return Ok(());
+            };
+            let pace = match current.stage.clone() {
+                Stage::Claiming => self.claim(current),
+                Stage::Launching => self.launch(current),
+                Stage::Running { run } => self.watch(current, run),
+                Stage::Settling { run, end } => self.settle(current, run, end),
+            }?;
+            if pace == Pace::Wait {
+                return Ok(());
+            }
         }
     }
 
@@ -207,50 +263,71 @@ impl<'a> Feed<'a> {
         message: String,
     ) -> Result<Pace, String> {
         current.stage = stage;
-        self.state.current = Some(current);
+        self.state.put(current);
         self.save(message).map(|()| Pace::Next)
     }
 
-    fn pick(&mut self) -> Result<Pace, String> {
+    fn fill(&mut self, slots: usize, once: bool) -> Result<(), String> {
         if let Some(why) = self.hold()? {
-            return self.save(why).map(|()| Pace::Wait);
+            return self.save(why);
         }
         if let Some(why) = self.config.missing() {
             return Err(why);
         }
         self.world.check_tracker()?;
-        if let Some(run) = self.world.stray()? {
-            return self
-                .save(format!(
-                    "waiting for run {run}, which this state does not know"
-                ))
-                .map(|()| Pace::Wait);
+        if let Some(run) = self.world.stray(&self.state)? {
+            return self.save(format!(
+                "waiting for run {run}, which this state does not know"
+            ));
         }
-        let base = self.world.refresh()?;
+        let base = self.world.tip()?;
         self.state.scan = survey(self.config, &self.world, &base, &self.state)?;
         if self.state.scan.waiting.is_empty() {
-            return self
-                .save("nothing eligible, will look again")
-                .map(|()| Pace::Wait);
+            return self.save("nothing eligible, will look again");
+        }
+        if self.world.refresh()? != base {
+            return self.save("base changed during scan, will look again");
         }
         if self.world.catalog(&base)? != Catalog::Fresh {
+            if self.state.current.is_some() {
+                return self.save("catalog changed, draining active jobs before rebuilding");
+            }
             self.save(format!("rebuilding the catalog for {base}"))?;
             self.world.build_catalog(&base)?;
-            return self.save("catalog rebuilt").map(|()| Pace::Next);
+            self.save("catalog rebuilt")?;
+            self.state.scan = survey(self.config, &self.world, &base, &self.state)?;
         }
-        let bead = self.state.scan.waiting.remove(0).bead;
+        for _ in 0..slots {
+            if let Some(why) = self.hold()? {
+                return self.save(why);
+            }
+            let Some(first) = self.state.scan.waiting.first() else {
+                break;
+            };
+            let bead = first.bead.clone();
+            let id = bead.id.clone();
+            self.state.scan.waiting.retain(|w| w.bead.id != id);
+            self.pick(bead, &base)?;
+            if !once {
+                self.advance(&id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn pick(&mut self, bead: Bead, base: &str) -> Result<(), String> {
         let since = self.world.now();
         let key = format!("{}-{since}-{}", bead.id, self.state.records.len());
         let message = format!("claiming {}", bead.id);
         let current = Current {
             id: bead.id,
             title: bead.title,
-            base,
+            base: base.to_owned(),
             key,
             since,
             stage: Stage::Claiming,
         };
-        self.enter(current, Stage::Claiming, message)
+        self.enter(current, Stage::Claiming, message).map(drop)
     }
 
     fn claim(&mut self, current: Current) -> Result<Pace, String> {
@@ -364,8 +441,12 @@ impl<'a> Feed<'a> {
         if let Some(why) = beat {
             note = format!("{note}, claim not renewed: {why}");
         }
-        self.save(format!("run {id} for {}: {note}", current.id))
-            .map(|()| Pace::Wait)
+        let message = format!("run {id} for {}: {note}", current.id);
+        if self.state.notices.get(&current.id) != Some(&message) {
+            self.state.notices.insert(current.id, message.clone());
+            self.save(message)?;
+        }
+        Ok(Pace::Wait)
     }
 
     fn settle(&mut self, current: Current, run: Option<String>, end: End) -> Result<Pace, String> {

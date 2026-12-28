@@ -1,6 +1,6 @@
 use crate::{
     config::Config,
-    core::{catalog, Bead, Blocked, Catalog},
+    core::{catalog, Bead, Blocked, Catalog, Stage, State},
 };
 use serde_json::Value;
 use std::{
@@ -543,11 +543,15 @@ impl World<'_> {
             .collect()
     }
 
-    pub fn stray(&self) -> Result<Option<String>, String> {
+    pub fn stray(&self, state: &State) -> Result<Option<String>, String> {
         Ok(self
             .runs("csf=feed")?
             .into_iter()
-            .find(|r| !r.terminal())
+            .find(|r| {
+                !r.terminal() && !state.active().any(|job| {
+                matches!(&job.stage, Stage::Running { run } if *run == r.id && job.key == r.key)
+            })
+            })
             .map(|r| r.id))
     }
 

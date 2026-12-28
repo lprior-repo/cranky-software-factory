@@ -159,13 +159,62 @@ pub struct State {
     pub updated: u64,
     pub message: String,
     pub current: Option<Current>,
+    #[serde(default)]
+    pub parallel: Vec<Current>,
+    #[serde(default)]
+    pub notices: BTreeMap<String, String>,
     pub scan: Scan,
     pub records: Vec<Record>,
 }
 
 impl State {
+    pub fn active(&self) -> impl Iterator<Item = &Current> {
+        self.current.iter().chain(&self.parallel)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let mut ids = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        let mut runs = BTreeSet::new();
+        if self.current.is_none() && !self.parallel.is_empty() {
+            return Err("parallel jobs without a current job".into());
+        }
+        for job in self.active() {
+            if !ids.insert(&job.id) || !keys.insert(&job.key) {
+                return Err(format!("duplicate active job or key for {}", job.id));
+            }
+            if let Stage::Running { run } | Stage::Settling { run: Some(run), .. } = &job.stage {
+                if !runs.insert(run) {
+                    return Err(format!("duplicate active run {run}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn put(&mut self, job: Current) {
+        self.notices.remove(&job.id);
+        if let Some(old) = self
+            .current
+            .iter_mut()
+            .chain(&mut self.parallel)
+            .find(|c| c.id == job.id)
+        {
+            *old = job;
+        } else if self.current.is_none() {
+            self.current = Some(job);
+        } else {
+            self.parallel.push(job);
+        }
+    }
+
     pub fn settle(&mut self, record: Record) {
-        self.current = None;
+        self.notices.remove(&record.id);
+        if self.current.as_ref().is_some_and(|job| job.id == record.id) {
+            self.current = self.parallel.pop();
+        } else {
+            self.parallel.retain(|job| job.id != record.id);
+        }
         self.records.push(record);
         let excess = self.records.len().saturating_sub(HISTORY);
         self.records.drain(..excess);
@@ -343,23 +392,26 @@ pub fn report(state: &State, alive: bool, now: u64) -> String {
         ago(now, state.updated),
         state.message
     )];
-    out.push(match &state.current {
-        None => "current  none".to_owned(),
-        Some(c) => {
-            let stage = match &c.stage {
-                Stage::Claiming => "claiming".to_owned(),
-                Stage::Launching => "launching".to_owned(),
-                Stage::Running { run } => format!("run {run}"),
-                Stage::Settling { .. } => "settling".to_owned(),
-            };
-            format!(
-                "current  {} {stage}, {} so far: {}",
-                c.id,
-                ago(now, c.since),
-                c.title
-            )
+    if state.current.is_none() {
+        out.push("current  none".to_owned());
+    }
+    for c in state.active() {
+        let stage = match &c.stage {
+            Stage::Claiming => "claiming".to_owned(),
+            Stage::Launching => "launching".to_owned(),
+            Stage::Running { run } => format!("run {run}"),
+            Stage::Settling { .. } => "settling".to_owned(),
+        };
+        out.push(format!(
+            "current  {} {stage}, {} so far: {}",
+            c.id,
+            ago(now, c.since),
+            c.title
+        ));
+        if let Some(note) = state.notices.get(&c.id) {
+            out.push(format!("  {note}"));
         }
-    });
+    }
     out.push(format!(
         "waiting  {} at scan {} ago",
         state.scan.waiting.len(),
@@ -588,6 +640,51 @@ mod tests {
         item.status = "closed".into();
         item.assignee = Some("me".into());
         assert!(matches!(item.holder("me"), Holder::Other(_)));
+    }
+
+    #[test]
+    fn legacy_state_keeps_its_job_when_peers_join_and_leave() -> Result<(), String> {
+        let mut state: State = serde_json::from_str(
+            r#"{
+            "updated":1,"message":"running","records":[],
+            "scan":{"at":0,"base":"abc","waiting":[],"skipped":[]},
+            "current":{"id":"p-a","title":"First","base":"abc","key":"a",
+                "since":1,"stage":"running","run":"R1"}
+        }"#,
+        )
+        .map_err(|e| e.to_string())?;
+        state.validate()?;
+        let original = state.current.clone().ok_or("missing job")?;
+        let peer = Current {
+            id: "p-b".into(),
+            key: "b".into(),
+            stage: Stage::Running { run: "R2".into() },
+            ..original.clone()
+        };
+        state.put(peer.clone());
+        state.validate()?;
+        for duplicate in [
+            Current {
+                id: original.id.clone(),
+                ..peer.clone()
+            },
+            Current {
+                key: original.key.clone(),
+                ..peer.clone()
+            },
+            Current {
+                stage: original.stage.clone(),
+                ..peer.clone()
+            },
+        ] {
+            state.parallel = vec![duplicate];
+            assert!(state.validate().is_err());
+        }
+        state.parallel = vec![peer.clone()];
+        state.settle(failed("p-a", "abc"));
+        assert_eq!(state.current, Some(peer));
+        assert!(state.parallel.is_empty());
+        state.validate()
     }
 
     #[test]
