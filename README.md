@@ -71,6 +71,38 @@ tool. The link between TLA+ and Rust is checked only within TLC's bounds.
 - `.fabro/workflows`: the pipeline
 - `skill/verified-slice`: instructions for coding agents
 
+## Continuous local dispatch
+
+`csf-feed once` exits after one item. Use `csf-feed run` under the user
+service to keep picking work, one item at a time. The service uses
+`~/.local/share/csf/feeder.toml`, not the interactive configuration.
+
+Set `tracker` to an independent Git workspace with the authoritative Beads
+queue. The default is `~/.local/share/csf/live-tracker`. Do not point it at
+a backup, a second copy of the queue, or the disposable base clone. The feeder
+checks the `.beads` location and prefix with `bd --readonly where --json`.
+These checks cannot tell a snapshot from the live database. If metadata is
+missing, `run` waits without refreshing the clone or claiming work.
+
+After installing `csf-feed` and the Fabro service, install the following
+files on first setup. Check the plan against the live queue before enabling
+dispatch:
+
+```sh
+install -Dm600 deploy/feeder.toml ~/.local/share/csf/feeder.toml
+install -Dm644 deploy/csf-feed.service ~/.local/share/systemd/user/csf-feed.service
+systemctl --user daemon-reload
+csf-feed --config ~/.local/share/csf/feeder.toml plan
+systemctl --user enable --now csf-feed.service
+csf-feed --config ~/.local/share/csf/feeder.toml status
+```
+
+`status` shows the age of the last scan. An active service can be waiting for
+a tracker. Check `journalctl --user -u csf-feed.service` for the reason.
+Create `~/.local/state/csf-feed/stop` to pause new claims without abandoning a
+running job. Remove the stop file to resume. Restart the feeder after editing
+its configuration. Results stay on local `factory/*` branches for review.
+
 ## Start a slice
 
 ```sh

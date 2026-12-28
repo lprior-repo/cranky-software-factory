@@ -1,0 +1,3 @@
+tracker = "~/.local/share/csf/live-tracker"
+poll_seconds = 60
+watch_seconds = 30
