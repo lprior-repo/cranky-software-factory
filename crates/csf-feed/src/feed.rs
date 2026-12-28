@@ -71,6 +71,7 @@ fn survey(config: &Config, world: &World, base: &str, state: &State) -> Result<S
 
 pub fn plan(config: &Config) -> Result<String, String> {
     let (world, state) = (World(config), load(config)?);
+    world.check_tracker()?;
     let base = world.tip()?;
     let found = survey(config, &world, &base, &state)?;
     let mut out = vec![format!("base     {base}")];
@@ -217,6 +218,7 @@ impl<'a> Feed<'a> {
         if let Some(why) = self.config.missing() {
             return Err(why);
         }
+        self.world.check_tracker()?;
         if let Some(run) = self.world.stray()? {
             return self
                 .save(format!(
@@ -252,6 +254,7 @@ impl<'a> Feed<'a> {
     }
 
     fn claim(&mut self, current: Current) -> Result<Pace, String> {
+        self.world.check_tracker()?;
         let me = &self.config.actor;
         let mut holder = self.world.show(&current.id)?.holder(me);
         let mut error = None;
@@ -284,6 +287,7 @@ impl<'a> Feed<'a> {
                 message,
             );
         }
+        self.world.check_tracker()?;
         match self.world.launch(&current.id, &current.base, &current.key) {
             Ok(run) => {
                 let message = format!("started run {run} for {}", current.id);

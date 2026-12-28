@@ -41,7 +41,7 @@ impl Default for Config {
         let inputs = "crates/catalog-tool crates/harness crates/core scripts/catalog-inputs Cargo.toml Cargo.lock \
             models.lock moon.yml .gitmodules .gitattributes .local/aws-models";
         Self {
-            tracker: "~/src/aws-inventory-v2".into(),
+            tracker: "~/.local/share/csf/live-tracker".into(),
             base: "~/.local/share/csf/aws-inventory-v2".into(),
             remote: "https://github.com/lprior-repo/aws-inventory-v2.git".into(),
             branch: "main".into(),
@@ -216,15 +216,18 @@ mod tests {
     fn defaults_expand_and_bad_settings_are_refused() {
         let home = Path::new("/nowhere/home");
         let parse = |text: &str| Config::parse(text, home);
-        assert!(parse("").is_ok_and(|c| c.base == home.join(".local/share/csf/aws-inventory-v2")));
+        assert!(
+            parse("").is_ok_and(|c| c.base == home.join(".local/share/csf/aws-inventory-v2")
+                && c.tracker == home.join(".local/share/csf/live-tracker"))
+        );
         for bad in [
-            "base = '~/src/aws-inventory-v2'",
-            "base = '~/src/aws-inventory-v2/base'",
-            "base = '~/src'",
+            "base = '~/.local/share/csf/live-tracker'",
+            "base = '~/.local/share/csf/live-tracker/base'",
+            "base = '~/.local/share/csf'",
             "base = 'relative'",
             "start = ['run', '{id}']",
             "start = ['{id}', '{key}', '{typo}']",
-            "catalog = '~/src/aws-inventory-v2/catalog'",
+            "catalog = '~/.local/share/csf/live-tracker/catalog'",
             "actor = ''",
             "tries = 0",
             "typo = 1",

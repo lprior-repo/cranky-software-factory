@@ -162,6 +162,36 @@ impl World<'_> {
         run(&self.0.tracker, QUICK, &self.0.bd, args)
     }
 
+    pub fn check_tracker(&self) -> Result<(), String> {
+        let root = &self.0.tracker;
+        let beads = root.join(".beads");
+        let metadata = beads.join("metadata.json");
+        if root.is_symlink()
+            || beads.is_symlink()
+            || metadata.is_symlink()
+            || beads.join("redirect").symlink_metadata().is_ok()
+        {
+            return Err(format!("tracker {} must not redirect", root.display()));
+        }
+        if !metadata.is_file() {
+            return Err(format!("waiting for tracker at {}", metadata.display()));
+        }
+        let out = self
+            .bd(&["--readonly", "where", "--json"])?
+            .good("bd where")?;
+        let found = json(&out, "bd where")?;
+        let prefix = text(&found, "/prefix").ok_or("tracker has no prefix")?;
+        let path = text(&found, "/path").ok_or("tracker has no path")?;
+        if Path::new(&path) != beads || format!("{prefix}-") != self.0.prefix {
+            return Err(format!(
+                "wrong tracker: got {path} ({prefix}-), expected {} ({})",
+                beads.display(),
+                self.0.prefix
+            ));
+        }
+        Ok(())
+    }
+
     pub fn ready(&self) -> Result<Vec<Bead>, String> {
         let out = self
             .bd(&["--readonly", "ready", "--json", "--limit", "0", "--brief"])?
@@ -202,12 +232,14 @@ impl World<'_> {
     }
 
     pub fn heartbeat(&self, id: &str) -> Result<(), String> {
+        self.check_tracker()?;
         self.bd(&["--sandbox", "--actor", &self.0.actor, "heartbeat", id])?
             .good("bd heartbeat")
             .map(drop)
     }
 
     pub fn release(&self, id: &str) -> Result<(), String> {
+        self.check_tracker()?;
         let actor = self.0.actor.as_str();
         let ran = self.bd(&[
             "--sandbox",

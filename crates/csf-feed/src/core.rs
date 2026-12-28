@@ -200,7 +200,9 @@ fn owner<'a>(short: &str, owned: &'a BTreeSet<String>) -> Option<&'a String> {
 }
 
 fn objection(bead: &Bead, view: &View) -> Option<String> {
-    let short = bead.id.strip_prefix(view.prefix).unwrap_or(&bead.id);
+    let Some(short) = bead.id.strip_prefix(view.prefix) else {
+        return Some("wrong tracker prefix".to_owned());
+    };
     let failures = view
         .records
         .iter()
@@ -462,6 +464,7 @@ mod tests {
             bead("p-rel", "task", "Release decision: x"),
             held,
             bead("--help", "task", "t"),
+            bead("other-a", "task", "t"),
             bead("p-z", "bug", "t"),
             bead("p-a", "feature", "t"),
             bead("p-m", "task", "t"),

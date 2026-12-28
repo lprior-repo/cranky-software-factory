@@ -22,6 +22,7 @@ row() { IFS='|' read -r status who kind title < "items/$1"
   printf '{"id":"%s","title":"%s","issue_type":"%s","status":"%s","assignee":"%s"}' "$1" "$title" "$kind" "$status" "$who"; }
 put() { IFS='|' read -r _ _ kind title < "items/$1"; echo "$2|$3|$kind|$title" > "items/$1"; }
 case $1 in
+  where) cat identity ;;
   ready) sep='['; for f in items/*; do grep -q '^open' "$f" || continue; printf %s "$sep"; row "${f#items/}"; sep=,; done
     [ "$sep" = , ] || printf '['; echo ']' ;;
   blocked) if [ -e blocked ]; then cat blocked; else echo '[]'; fi ;;
@@ -93,7 +94,7 @@ impl World {
             "items",
             "runs",
             "state",
-            "tracker",
+            "tracker/.beads",
             "campaign/cand",
             "campaign/refs/campaign",
         ] {
@@ -109,6 +110,12 @@ impl World {
             git init -q -b main seed; cd seed; echo one > a
             git add .; git -c user.name=t -c user.email=t@t commit -qm one; git push -q ../remote main")?;
         let world = Self(root);
+        world.put("tracker/.beads/metadata.json", "{}")?;
+        let tracker = world.0.join("tracker/.beads");
+        world.put(
+            "identity",
+            &serde_json::json!({"path": tracker, "prefix": "p"}).to_string(),
+        )?;
         world.put("campaign/landed.tsv", "")?;
         world.put("campaign/owners.json", "{}")?;
         world.put("workflow.toml", "")?;
@@ -478,4 +485,58 @@ fn a_plan_changes_nothing() -> Outcome {
     let log = w.read("log");
     assert!(!log.contains("update") && !log.contains("fabro"), "{log}");
     Ok(())
+}
+
+#[test]
+fn a_wrong_or_redirected_tracker_never_refreshes_or_claims() -> Outcome {
+    let w = World::new("wrong-tracker")?;
+    let identity = w.read("identity");
+    for wrong in [
+        identity.replace("\"p\"", "\"other\""),
+        identity.replace("tracker/", "other/"),
+    ] {
+        assert_ne!(wrong, identity);
+        w.put("identity", &wrong)?;
+        for action in ["plan", "once"] {
+            let out = w.feed(action)?;
+            assert!(!out.status.success());
+            assert!(String::from_utf8(out.stderr)?.contains("tracker"));
+        }
+    }
+    w.put("identity", &identity)?;
+    w.put("tracker/.beads/redirect", "elsewhere")?;
+    let before = w.read("log");
+    assert!(!w.feed("once")?.status.success());
+    assert_eq!(w.read("log"), before);
+    assert!(!w.0.join("base").exists());
+    assert!(!before.contains("--claim"));
+    assert_eq!(w.launches(), 0);
+    Ok(())
+}
+
+#[test]
+fn run_waits_for_a_tracker_then_drains_in_order() -> Outcome {
+    let w = World::new("recover-tracker")?;
+    w.put("items/p-b", "open||task|Second\n")?;
+    let metadata = "tracker/.beads/metadata.json";
+    fs::remove_file(w.0.join(metadata))?;
+    let daemon = w.daemon()?;
+    let result = (|| -> Outcome {
+        w.until("waiting for tracker")?;
+        assert!(w.read("log").is_empty());
+        w.put(metadata, "{}")?;
+        w.until("nothing eligible")?;
+        assert_eq!(w.launches(), 2);
+        let log = w.read("log");
+        let first = log
+            .find("update p-a --claim")
+            .ok_or("missing first claim")?;
+        let second = log
+            .find("update p-b --claim")
+            .ok_or("missing second claim")?;
+        assert!(first < second);
+        Ok(())
+    })();
+    kill(daemon)?;
+    result
 }
