@@ -4,10 +4,22 @@ use std::process::{Command, Stdio};
 
 type Check = Result<(), Box<dyn std::error::Error>>;
 
-const WORKFLOWS: [&str; 2] = [
-    include_str!("../../../.fabro/workflows/aws-inventory/workflow.fabro"),
-    include_str!("../../../.fabro/workflows/verified-slice/workflow.fabro"),
-];
+#[test]
+fn workflows_route_parallel_results_through_native_tally() -> Check {
+    for workflow in [
+        include_str!("../../../.fabro/workflows/aws-inventory/workflow.fabro"),
+        include_str!("../../../.fabro/workflows/verified-slice/workflow.fabro"),
+    ] {
+        let (node, _) = workflow
+            .split_once("    tally [")
+            .and_then(|(_, tail)| tail.split_once("\n    ]"))
+            .ok_or("missing tally node")?;
+        assert!(node.contains("stdin_source=\"context.parallel.results\""));
+        assert!(node.contains("output_schema=\"routing\""));
+        assert!(node.contains("script=\"csf-contract tally\""));
+    }
+    Ok(())
+}
 
 fn review(who: &str, status: &str, verdict: &str, finding: &str) -> Value {
     json!({
@@ -21,34 +33,26 @@ fn review(who: &str, status: &str, verdict: &str, finding: &str) -> Value {
 }
 
 fn check(results: Value, verdict: &str, finding: &str) -> Check {
-    for workflow in WORKFLOWS {
-        let script = workflow
-            .split_once("    tally [")
-            .and_then(|(_, node)| node.split_once("script=\""))
-            .and_then(|(_, body)| body.split_once("\n\""))
-            .map(|(script, _)| script)
-            .ok_or("missing tally script")?;
-        let mut child = Command::new("python3")
-            .args(["-I", "-c", script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or("missing stdin")?
-            .write_all(&serde_json::to_vec(&results)?)?;
-        let output = child.wait_with_output()?;
-        assert!(output.status.success());
-        let text = String::from_utf8(output.stdout)?;
-        let route: Value = serde_json::from_str(text.lines().last().ok_or("missing route")?)?;
-        assert_eq!(
-            route,
-            json!({"context_updates": {"review_verdict": verdict}}),
-            "{text}"
-        );
-        assert!(text.contains(finding), "{text}");
-    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_csf-contract"))
+        .arg("tally")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .ok_or("missing stdin")?
+        .write_all(&serde_json::to_vec(&results)?)?;
+    let output = child.wait_with_output()?;
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout)?;
+    let route: Value = serde_json::from_str(text.lines().last().ok_or("missing route")?)?;
+    assert_eq!(
+        route,
+        json!({"context_updates": {"review_verdict": verdict}}),
+        "{text}"
+    );
+    assert!(text.contains(finding), "{text}");
     Ok(())
 }
 
@@ -76,5 +80,15 @@ fn certification_requires_two_distinct_successful_approvals() -> Check {
     check(json!([red, unknown]), "missing", "## judge: missing")?;
     check(json!([red, reject]), "rejected", "wrong region")?;
     check(json!([red, reject, judge]), "rejected", "wrong region")?;
+    check(
+        json!([judge, red, red]),
+        "missing",
+        "## red_team: missing\n(no findings)",
+    )?;
+    check(
+        json!([red, reject, review("judge", "failed", "rejected", "other")]),
+        "rejected",
+        "wrong region\nother",
+    )?;
     check(json!([judge, red]), "satisfied", "## judge: satisfied")
 }
