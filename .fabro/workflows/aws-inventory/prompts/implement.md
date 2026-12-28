@@ -2,6 +2,8 @@ The specification of AWS inventory v2 item `{{ inputs.bead }}` is approved and f
 
 Read `.csf/brief/{{ inputs.bead }}.md`, then `specs/tla/assessment_{{ inputs.bead }}/`, then the production code and its callers. `specs/tla/assessment_{{ inputs.bead }}/` and `specs/veil/{{ inputs.bead }}/` are frozen: any change to them is rejected.
 
+At verification and certification, Titania runs a fresh native `policy-scan` on both the pinned base and the sealed candidate and compares the results. Avoid policy regressions. Never suppress or approve findings. Preserve existing tests unchanged and add new tests separately.
+
 1. Production code, in the crate that already owns this behaviour.
    - Put the decision in a small file with no I/O, clock, randomness or dependencies, so that the provers can include that same file by path. Callers gather the facts and act on the result.
    - Use types that make illegal states impossible to build: private fields, checked constructors, enums instead of flags. Keep unknown apart from zero and from absent.

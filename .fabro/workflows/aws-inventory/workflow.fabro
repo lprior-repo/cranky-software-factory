@@ -26,10 +26,12 @@ ID={{ inputs.bead }}
 bad=0
 miss() { echo \"MISSING: $1\"; bad=1; }
 case \"$ID\" in ''|*[!a-z0-9]*) echo 'bad item id: use the short id, such as aib16'; exit 1;; esac
-for t in csf git bd python3 timeout java tlc lake flux verify-scoped cargo rustfmt cargo-kani cargo-mutants; do
+for t in csf git bd python3 bwrap timeout java tlc lake flux verify-scoped cargo rustfmt cargo-kani cargo-mutants; do
   command -v \"$t\" >/dev/null || miss \"$t is not on PATH\"
 done
 cargo clippy --version >/dev/null 2>&1 || miss 'cargo clippy'
+test -x \"$HOME/.local/bin/titania-check\" || miss 'executable Titania checker ($HOME/.local/bin/titania-check)'
+test -f {{ inputs.reference }}/../contracts/integrity.py || miss 'contracts/integrity.py'
 test -x {{ inputs.verus }} || miss 'the Verus binary (input verus)'
 test -d \"${VEIL_HOME:-$HOME/.local/share/veil}\" || miss 'Veil checkout (VEIL_HOME)'
 test -d {{ inputs.reference }}/slices || miss 'the reference project'
@@ -198,6 +200,7 @@ remarks() { git diff --cached -U0 \"$BASE\" -- \"$1\" | grep -nE \"$2\"; }
 if remarks '*.rs' '^[+](.*[[:space:];{}(),])?(//|/[*])' || remarks '*.toml' '^[+][[:space:]]*#'; then
   echo 'COMMENTS: this repository allows none. Remove the lines above.'; exit 1; fi
 TREE=$(git write-tree)
+python3 -I {{ inputs.reference }}/../contracts/integrity.py \"$BASE\" \"$TREE\" 2>&1
 CSF_BASE=$BASE VERUS_BIN={{ inputs.verus }} csf repo verify \"$ID\" 2>&1
 echo '{\"context_updates\":{\"verified_seal\":\"'\"$BASE $TREE\"'\"}}'"
     ]
@@ -304,6 +307,7 @@ print(json.dumps({'context_updates': {'review_verdict': overall}}))
 set -- $(cat)
 git add -A
 test \"$(git write-tree)\" = \"$2\" || { echo 'the reviewed tree changed'; exit 1; }
+python3 -I {{ inputs.reference }}/../contracts/integrity.py \"$1\" \"$2\" 2>&1
 CSF_BASE=$1 VERUS_BIN={{ inputs.verus }} csf repo certify {{ inputs.bead }} 2>&1"
     ]
 
