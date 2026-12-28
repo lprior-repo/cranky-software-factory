@@ -6,8 +6,9 @@ client retries after a lost reply, the balance must change only once.
 
 ## Run locally
 
-From the repository root on Linux, use Git, a current stable Rust toolchain,
-GNU `timeout` and `setpriv` from util-linux. The first fetch needs crates.io or
+From the repository root on Linux, use Git, stable Rust with `rustfmt`
+(`rustup component add rustfmt`), GNU `timeout` and `setpriv` from util-linux.
+The first fetch needs crates.io or
 a populated Cargo cache. No GPU, model credentials, cloud account, or tracker
 is required.
 

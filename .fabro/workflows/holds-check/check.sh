@@ -1,4 +1,5 @@
 set -eu
+rustfmt --version
 cargo fetch --locked
 cd reference/holds
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"

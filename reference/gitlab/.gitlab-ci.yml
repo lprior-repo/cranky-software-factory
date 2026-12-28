@@ -22,6 +22,7 @@ holds-check:
       - .cargo-ci/registry/index/
       - .cargo-ci/registry/cache/
   script:
+    - rustup component add rustfmt
     - sh .fabro/workflows/holds-check/check.sh
   artifacts:
     when: always
