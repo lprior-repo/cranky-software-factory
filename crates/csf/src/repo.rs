@@ -850,6 +850,7 @@ fn linked(c: &Change) -> Verdict {
 mod mutation;
 
 fn mutants(c: &Change) -> Verdict {
+    let ceiling = mutant_jobs_ceiling()?;
     let root = absolute(&c.root)?;
     let (diff, output) = (root.clone() + "/.csf/change.diff", root + "/.csf/mutants");
     fs::create_dir_all(&output).map_err(|e| e.to_string())?;
@@ -880,11 +881,11 @@ fn mutants(c: &Change) -> Verdict {
     if let [(dir, package)] = changed.as_slice() {
         let path = c.root.join(dir);
         if mutation::large_library(&path, &c.id) {
-            return mutation::staged(c, package, &diff, &output);
+            return mutation::staged(c, package, &diff, &output, ceiling);
         }
     }
     let packages: Vec<String> = changed.into_iter().map(|(_, p)| p).collect();
-    let argv = mutants_argv(&packages, &diff, &output);
+    let argv = mutants_argv(&packages, &diff, &output, ceiling);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let out = c.exec("mutants", &c.root, 180 * MINUTE, &argv)?;
     match parse::number_before(&out.text, " caught") {
@@ -897,8 +898,13 @@ fn mutants(c: &Change) -> Verdict {
     }
 }
 
-fn mutants_argv(packages: &[String], diff: &str, output: &str) -> Vec<String> {
-    let mut argv = mutation_command(packages, diff, output, &mutant_jobs());
+fn mutants_argv(
+    packages: &[String],
+    diff: &str,
+    output: &str,
+    ceiling: Option<usize>,
+) -> Vec<String> {
+    let mut argv = mutation_command(packages, diff, output, &mutant_jobs(ceiling));
     argv.extend(["--baseline", "skip", "--", "--locked"].map(str::to_owned));
     argv
 }
@@ -936,9 +942,37 @@ fn mutation_command(packages: &[String], diff: &str, output: &str, jobs: &str) -
     argv
 }
 
-fn mutant_jobs() -> String {
+fn parse_mutant_jobs(value: &str) -> Result<usize, String> {
+    let parsed = if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        None
+    } else {
+        value.parse::<usize>().ok()
+    };
+    match parsed {
+        Some(n) if (1..=8).contains(&n) => Ok(n),
+        _ => Err(format!(
+            "invalid CSF_MUTANT_JOBS `{value}`: use a whole number from 1 to 8"
+        )),
+    }
+}
+
+fn mutant_jobs_ceiling() -> Result<Option<usize>, String> {
+    match env::var_os("CSF_MUTANT_JOBS") {
+        None => Ok(None),
+        Some(value) => match value.to_str() {
+            Some(text) => parse_mutant_jobs(text).map(Some),
+            None => Err("invalid CSF_MUTANT_JOBS: use a whole number from 1 to 8".to_owned()),
+        },
+    }
+}
+
+fn cap_jobs(jobs: usize, ceiling: Option<usize>) -> usize {
+    ceiling.map_or(jobs, |ceiling| jobs.min(ceiling))
+}
+
+fn mutant_jobs(ceiling: Option<usize>) -> String {
     let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
-    (cpus / 4).max(2).to_string()
+    cap_jobs((cpus / 4).max(2), ceiling).to_string()
 }
 
 fn specification(c: &Change) -> Result<Vec<PathBuf>, String> {
@@ -992,6 +1026,7 @@ mod tests {
             &["inventory-assessment".to_owned(), "other".to_owned()],
             "/r/.csf/change.diff",
             "/r/.csf/mutants",
+            None,
         );
         let names_package = argv
             .iter()
@@ -1198,5 +1233,30 @@ mod tests {
         let c = change("aib16", &["specs/tla/assessment_aib16/Spec.tla"]);
         let err = c.veil_models().err().unwrap_or_default();
         assert!(err.contains("specs/veil/aib16/Model.lean"), "{err}");
+    }
+
+    #[test]
+    fn mutant_jobs_accepts_one_through_eight() {
+        assert_eq!(parse_mutant_jobs("1"), Ok(1));
+        assert_eq!(parse_mutant_jobs("4"), Ok(4));
+        assert_eq!(parse_mutant_jobs("8"), Ok(8));
+    }
+
+    #[test]
+    fn mutant_jobs_rejects_values_outside_one_through_eight() {
+        for value in ["0", "9", "-1", "", "abc", "2.0", " 2", "2 ", "+2"] {
+            assert!(parse_mutant_jobs(value).is_err(), "{value:?}");
+        }
+        assert!(parse_mutant_jobs("999999999999999999999").is_err());
+    }
+
+    #[test]
+    fn mutant_jobs_ceiling_never_increases() {
+        assert_eq!(cap_jobs(4, None), 4);
+        assert_eq!(cap_jobs(4, Some(8)), 4);
+        assert_eq!(cap_jobs(4, Some(2)), 2);
+        assert_eq!(cap_jobs(2, Some(1)), 1);
+        let args = mutants_argv(&["fixture".to_owned()], "diff", "output", Some(1));
+        assert!(args.windows(2).any(|pair| pair == ["--jobs", "1"]));
     }
 }

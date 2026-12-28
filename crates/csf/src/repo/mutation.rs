@@ -98,7 +98,13 @@ fn exact(name: &str) -> String {
     pattern
 }
 
-pub(super) fn staged(c: &Change, package: &str, diff: &str, output: &str) -> Verdict {
+pub(super) fn staged(
+    c: &Change,
+    package: &str,
+    diff: &str,
+    output: &str,
+    ceiling: Option<usize>,
+) -> Verdict {
     let start = Instant::now();
     let root = format!("{output}/run-{}", std::process::id());
     fs::create_dir(&root).map_err(|e| format!("{root}: {e}"))?;
@@ -131,6 +137,7 @@ pub(super) fn staged(c: &Change, package: &str, diff: &str, output: &str) -> Ver
     let jobs = std::thread::available_parallelism()
         .map_or(1, |n| n.get().div_ceil(8))
         .min(4);
+    let jobs = super::cap_jobs(jobs, ceiling);
     let mut args = mutation_command(&packages, diff, &focus, &jobs.to_string());
     args.extend(["--baseline", "run", "--cargo-arg=--lib"].map(str::to_owned));
     args.push(format!("--cargo-arg=--test={}", c.id));
@@ -148,7 +155,8 @@ pub(super) fn staged(c: &Change, package: &str, diff: &str, output: &str) -> Ver
             "  .. {caught} caught, checking all {} remaining mutants with the full package",
             rest.len()
         );
-        let mut args = mutation_command(&packages, diff, &full, "2");
+        let jobs = super::cap_jobs(2, ceiling);
+        let mut args = mutation_command(&packages, diff, &full, &jobs.to_string());
         args.extend(["--baseline", "skip"].map(str::to_owned));
         for name in &rest {
             args.extend(["--re".to_owned(), exact(name)]);

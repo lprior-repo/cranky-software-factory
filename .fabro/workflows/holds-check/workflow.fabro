@@ -1,0 +1,7 @@
+digraph HoldsCheck {
+    graph [goal="Check the credit holds example without a model or tracker", stall_timeout="45m"]
+    start [shape=Mdiamond, label="Start"]
+    check [shape=parallelogram, label="Check requirements and Rust", timeout="40m", max_retries=0, on_failure="exit", script="exec sh .fabro/workflows/holds-check/check.sh"]
+    exit [shape=Msquare, label="Exit"]
+    start -> check -> exit
+}

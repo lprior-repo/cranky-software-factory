@@ -13,6 +13,6 @@ The reason is in the most recent stage above that reports a problem: a `FAIL` li
 
 Titania freshly compares the sealed candidate against the pinned base at verification and certification. Fix regressions without suppressions or approvals. Preserve existing tests unchanged and add new tests separately.
 
-Rerun the failed `csf` gates and `. .csf/env && csf repo gate {{ inputs.bead }} scope shortcuts lint linked` until they pass. The next step reruns Titania and all verification gates.
+Run `. .csf/env && csf repo gate {{ inputs.bead }} scope shortcuts lint linked`. Recheck the failures: for `test` or `mutants`, reproduce the specific failed cases and run the new regression tests, not another full sweep. Rerun other failed gates until they pass. The next step reruns Titania and all verification gates, including the full test and mutation checks.
 
 {% include "rules.md" %}

@@ -4,6 +4,11 @@ A [Fabro](https://docs.fabro.sh) pipeline that takes one slice of work to verifi
 Rust, using coding agents on local GPUs. Agents write and review. Only the gates
 decide whether a slice is done.
 
+**Try it without a model:** run `sh .fabro/workflows/holds-check/check.sh`
+from the repository root. The [GitLab example](reference/gitlab/README.md)
+uses the same five gates and kit tests in CI and in Fabro. This is a quick
+check of an existing slice, not certification.
+
 **Status: working for new slices.** On 25 December 2026 a seat-booking slice with five
 requirements went from `slice.md` to certified in 87 minutes, written and reviewed by
 models on one RTX 5090 and one RTX 3090. It passed `csf certify` again in a clean
@@ -37,6 +42,22 @@ flowchart LR
   I -- rejected --> F
   I --> J[done]
 ```
+
+## Running several campaigns
+
+For independent `verified-slice` runs, alternate `-I gpu_pair=normal` and
+`-I gpu_pair=reverse` to swap the primary and review GPUs. The inventory
+feeder balances the pair automatically when configured for both cards.
+
+The inventory workflow sets `CSF_MUTANT_JOBS=2` per campaign and
+`RUST_TEST_THREADS=2` per test binary. The former caps ordinary, focused and
+fallback `csf repo` mutation jobs; it never increases the automatic count.
+Outside the workflow, leave it unset for automatic sizing or set it to an
+integer from 1 through 8. Explicit test thread flags still take precedence.
+Install the matching runner with `cargo install --locked --path crates/csf`.
+Existing runs keep their workflow settings. Compare completed tickets and
+compiler wait times before increasing either limit. Verification and
+certification each run fresh gates on the sealed candidate.
 
 ## What each gate proves
 

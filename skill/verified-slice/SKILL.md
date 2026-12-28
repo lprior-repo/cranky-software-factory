@@ -44,15 +44,21 @@ Split anything larger.
 
 ## 3. Start the run
 
-Commit first. The run reads the committed `slice.md`.
+Commit first. The run reads the committed `slice.md`. Use a disposable project
+clone with a local bare `origin` if you do not want to publish the input branch.
+Do not run this from the factory checkout.
 
 ```sh
 git add Cargo.toml Cargo.lock .gitignore vendor/csf-kit slices/NAME
 git commit -m "Add slice NAME"
 fabro run "$FACTORY/.fabro/workflows/verified-slice/workflow.toml" \
   --environment local --detach \
-  -I slice=NAME -I reference="$FACTORY/reference/holds"
+  -I slice=NAME -I reference="$FACTORY/reference/holds" -I gpu_pair=normal
 ```
+
+`normal` (the default) writes on the 5090 and reviews on the 3090.
+Use `-I gpu_pair=reverse` to swap those roles for another concurrent run.
+These are routing preferences; configured fallbacks can take over.
 
 Fabro ignores an environment named in the workflow file, so keep that flag. The
 command prints a run ID. Use `fabro attach ID` to follow it and `fabro wait ID` to block

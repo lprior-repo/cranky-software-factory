@@ -27,6 +27,9 @@ digraph AwsInventory {
         max_retries=0,
         on_failure="exit",
         script="set -u
+{% if inputs.gpu_pair | default('normal') != 'normal' and inputs.gpu_pair | default('normal') != 'reverse' %}
+echo 'bad gpu_pair: use normal or reverse'; exit 1
+{% endif %}
 ID={{ inputs.bead }}
 bad=0
 miss() { echo \"MISSING: $1\"; bad=1; }

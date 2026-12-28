@@ -33,6 +33,14 @@ fn repo_mutants_rechecks_survivors_with_the_full_suite() -> Checked {
     }
     let bench = repo_bench("repo-mutants")?;
     let root = &bench.project;
+    let invalid = output(
+        bench
+            .command(&["repo", "gate", "holds", "mutants"])
+            .env("CSF_BASE", "HEAD")
+            .env("CSF_MUTANT_JOBS", "0"),
+    )?;
+    assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(stdout(&invalid).contains("CSF_MUTANT_JOBS"), "{invalid:?}");
     make(&root.join("src"))?;
     make(&root.join("tests"))?;
     write(
@@ -74,6 +82,7 @@ fn r2_matching_preserves_both_values() {
         output(
             bench
                 .command(&["repo", "gate", "holds", "mutants"])
+                .env("CSF_MUTANT_JOBS", "2")
                 .env("CSF_BASE", "HEAD"),
         )
     };

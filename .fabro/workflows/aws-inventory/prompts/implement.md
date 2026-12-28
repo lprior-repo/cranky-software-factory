@@ -17,6 +17,6 @@ At verification and certification, Titania runs a fresh native `policy-scan` on 
 
 For batch or classifier work, wire the production caller through the classifier and prove the aggregate rule, not just a row helper. Test the caller with a known row and a zero-value unknown row in both orders, each followed by a clean batch. Assert row classifications and full batch results separately.
 
-Work in small steps: types, decision, tests, caller, then proofs. Run the quick gates often: `. .csf/env && csf repo gate {{ inputs.bead }} scope shortcuts lint linked`. Then `test`, then `flux verus kani`, then `mutants`.
+Work in small steps: types, decision, tests, caller, then proofs. Run the quick gates often: `. .csf/env && csf repo gate {{ inputs.bead }} scope shortcuts lint linked`. Run the affected Rust tests and `flux verus kani`. Leave the full package test and mutation runs to the mandatory `verify` stage immediately after implementation. Never report a gate you did not run as passed.
 
 {% include "rules.md" %}
