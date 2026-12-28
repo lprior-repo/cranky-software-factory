@@ -41,8 +41,8 @@ provider = "gpu5090"
 name = "glimmer-5090"
 
 [llm.providers.gpu5090]
-display_name = "RTX 5090 (basalt)"
-base_url = "http://127.0.0.1:11000/v1"
+display_name = "AI router: RTX 5090"
+base_url = "http://127.0.0.1:11400/gpu/5090/v1"
 auth = { type = "none" }
 priority = 100
 default_model = "glimmer-5090"
@@ -58,8 +58,8 @@ small_default = true
 probe = true
 
 [llm.providers.gpu3090]
-display_name = "RTX 3090 (ninfer)"
-base_url = "http://127.0.0.1:11001/v1"
+display_name = "AI router: RTX 3090"
+base_url = "http://127.0.0.1:11400/gpu/3090/v1"
 auth = { type = "none" }
 priority = 90
 default_model = "glimmer-3090"
@@ -73,3 +73,33 @@ capabilities = { text = true, tools = true, reasoning = true, reasoning_effort =
 protocol_options = { reasoning_effort_levels = true }
 small_default = true
 probe = true
+
+[llm.providers.direct5090]
+display_name = "Direct fallback: RTX 5090"
+base_url = "http://127.0.0.1:11000/v1"
+auth = { type = "none" }
+priority = 20
+default_model = "direct-5090"
+
+[llm.providers.direct5090.models."direct-5090"]
+display_name = "Direct Muse Glimmer on RTX 5090"
+api_model = "muse-glimmer-1.5-30b"
+family = "muse-glimmer"
+limits = { context_tokens = 131072, max_output_tokens = 16384 }
+capabilities = { text = true, tools = true, reasoning = true, reasoning_effort = { low = true, medium = true, high = true, xhigh = true } }
+protocol_options = { reasoning_effort_levels = true }
+
+[llm.providers.direct3090]
+display_name = "Direct fallback: RTX 3090"
+base_url = "http://127.0.0.1:11001/v1"
+auth = { type = "none" }
+priority = 10
+default_model = "direct-3090"
+
+[llm.providers.direct3090.models."direct-3090"]
+display_name = "Direct Muse Glimmer on RTX 3090"
+api_model = "muse-glimmer-1.5-30b"
+family = "muse-glimmer"
+limits = { context_tokens = 131072, max_output_tokens = 16384 }
+capabilities = { text = true, tools = true, reasoning = true, reasoning_effort = { low = true, medium = true, high = true, xhigh = true } }
+protocol_options = { reasoning_effort_levels = true }

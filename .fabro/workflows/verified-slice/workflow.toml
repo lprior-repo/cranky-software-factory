@@ -8,8 +8,8 @@ provider = "gpu5090"
 name = "glimmer-5090"
 
 [run.model.fallbacks]
-"glimmer-5090" = ["gpu3090:glimmer-3090"]
-"glimmer-3090" = ["gpu5090:glimmer-5090"]
+"glimmer-5090" = ["gpu3090:glimmer-3090", "direct5090:direct-5090", "direct3090:direct-3090"]
+"glimmer-3090" = ["gpu5090:glimmer-5090", "direct3090:direct-3090", "direct5090:direct-5090"]
 
 [run.run_branch]
 enabled = true

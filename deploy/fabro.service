@@ -1,6 +1,7 @@
 [Unit]
 Description=Fabro workflow server on 127.0.0.1:32276 (local GPUs only)
-After=network.target basalt.service glimmer-3090.service
+Wants=billion-token-router.service
+After=network.target basalt.service glimmer-3090.service billion-token-router.service
 
 [Service]
 Type=simple

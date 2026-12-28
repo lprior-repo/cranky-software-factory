@@ -105,6 +105,13 @@ default is off for custom workflows. When enabled, the launch command must
 include one standalone `{workflow}` and leave the `gpu_pair` input to the
 feeder. Build and proof stages do not necessarily use either GPU.
 
+Install `deploy/fabro-settings.toml` before using these workflows. Both GPU
+providers go through `billion-token-router.service` on loopback port 11400,
+using `/gpu/5090/v1` and `/gpu/3090/v1`. These paths pin inference to the
+named card. On a retryable provider failure, the workflows try the opposite
+router lane before the direct local endpoints on ports 11000 and 11001.
+These paths do not require an API key or enable external model sellers.
+
 All jobs share one catalog. If a new base requires a catalog rebuild, the
 feeder defers intake until all active jobs finish before rebuilding it.
 
