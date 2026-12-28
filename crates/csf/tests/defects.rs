@@ -7,6 +7,9 @@ use std::{
 
 type Checked<T = ()> = Result<T, String>;
 
+#[path = "defects/batch.rs"]
+mod batch;
+
 const PROOF_GATES: [&str; 8] = [
     "veil", "tla", "conform", "flux", "verus", "kani", "mutants", "fuzz",
 ];

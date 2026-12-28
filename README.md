@@ -130,6 +130,22 @@ classifier. A proof of the per-row decision alone does not establish the batch
 verdict or what the caller publishes. Record any disagreement with the exact
 revision and failing input for review, even when the configured gates pass.
 
+The AWS inventory Fabro workflow enforces this example for `aib16`. After
+`csf repo spec`, `spec_gate` reads `AssessmentAib16.tla` from the exact Git
+tree proposed for review. It runs the factory's `reference/contracts/aib16/`
+checks in a temporary directory, not the writer's TLC configurations. Keep
+`reference/contracts` alongside the `reference/holds` workflow input.
+
+The replay checks batch verdicts and zero-value buckets, then requires six
+reachable cases: unknown and unreadable in each order, rejection after success,
+and clean recovery. Failure returns to `fix_spec` without issuing a review
+seal. Each attempt writes `.csf/logs/aib16/batch.*.log`. A pass still requires
+independent review and all production gates. This extra check applies to new
+Fabro runs, not standalone `csf` invocations or already frozen models.
+
+Run the factory regression with
+`CSF_PROOF_DEFECTS=tla cargo test -p csf --test defects batch::`.
+
 ## Start a slice
 
 ```sh

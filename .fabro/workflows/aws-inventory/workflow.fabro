@@ -119,6 +119,7 @@ if remarks '*.tla' '^[+].*([(][*]|[\\\\][*])' || remarks '*.lean' '^[+](.*[[:spa
   echo 'COMMENTS: this repository allows none. Remove the lines above.'; exit 1; fi
 TREE=$(git write-tree)
 CSF_BASE=$BASE csf repo spec \"$ID\" 2>&1
+python3 -I {{ inputs.reference }}/../contracts/check.py \"$ID\" \"$TREE\" 2>&1
 echo '{\"context_updates\":{\"spec_verdict\":\"pending\",\"spec_seal\":\"'\"$BASE $TREE $BRIEF\"'\"}}'"
     ]
 

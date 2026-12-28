@@ -15,6 +15,8 @@ Create only these:
 
 Model unknown and missing evidence as its own case. Unknown must never be treated as zero, as absent or as safe. If the brief is unclear, choose the strictest reading and give the property a name that says so.
 
+{% include "batch.md" %}
+
 Then run `. .csf/env && csf repo spec {{ inputs.bead }}` and repair until it prints `ACCEPTED`.
 
 {% include "rules.md" %}
