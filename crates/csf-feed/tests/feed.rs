@@ -65,6 +65,7 @@ case $2 in
     [ "$sep" = , ] || printf '['; echo ']' ;;
   run) [ -e refuse ] && exit 1
     id=R$(($(ls runs | wc -l) + 1)); mkdir "runs/$id"
+    printf '%s\n' "$@" > "runs/$id/args"
     for arg; do case $arg in csf-feed=*) echo "${arg#csf-feed=}" > "runs/$id/key" ;; esac; done
     git clone -q --depth 100 "file://$here" "runs/$id/work" && cd "runs/$id/work" || exit 1
     [ -e "$WORLD/idle" ] || echo done > work.txt
@@ -234,6 +235,7 @@ fn a_success_becomes_a_local_branch_and_nothing_is_pushed() -> Outcome {
         at("catalog")
     );
     assert!(w.read("log").contains(&inputs));
+    assert!(!w.read("runs/R1/args").contains("gpu_pair"));
     assert_eq!(sh(&w.0, "git -C remote for-each-ref")?, before);
     w.put("items/p-a", "open||task|First\n")?;
     assert!(w.feed("once")?.status.success());
@@ -548,6 +550,9 @@ fn run_waits_for_a_tracker_then_drains_in_order() -> Outcome {
     kill(daemon)?;
     result
 }
+
+#[path = "feed/gpu.rs"]
+mod gpu;
 
 #[path = "feed/parallel.rs"]
 mod parallel;
