@@ -8,6 +8,8 @@ use std::{
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
     pub tracker: PathBuf,
+    pub reserve_tracker: Option<PathBuf>,
+    pub reserve_prefix: String,
     pub base: PathBuf,
     pub remote: String,
     pub branch: String,
@@ -43,6 +45,8 @@ impl Default for Config {
             models.lock moon.yml .gitmodules .gitattributes .local/aws-models";
         Self {
             tracker: "~/.local/share/csf/live-tracker".into(),
+            reserve_tracker: None,
+            reserve_prefix: "reserve-".into(),
             base: "~/.local/share/csf/aws-inventory-v2".into(),
             remote: "https://github.com/lprior-repo/aws-inventory-v2.git".into(),
             branch: "main".into(),
@@ -88,21 +92,52 @@ fn real(path: &Path) -> PathBuf {
     match (fs::canonicalize(path), path.parent(), path.file_name()) {
         (Ok(real), _, _) => real,
         (Err(_), Some(parent), Some(name)) => real(parent).join(name),
+        (Err(_), Some(parent), None) if path.ends_with("..") => {
+            let mut resolved = real(parent);
+            resolved.pop();
+            resolved
+        }
         _ => path.to_owned(),
     }
 }
 
 impl Config {
+    pub fn is_reserve(&self, id: &str) -> bool {
+        id.starts_with(&self.reserve_prefix)
+    }
+
+    pub fn tracker_for(&self, id: &str) -> Result<&Path, String> {
+        if self.is_reserve(id) {
+            self.reserve_tracker
+                .as_deref()
+                .ok_or_else(|| format!("reserve_tracker is not configured for {id}"))
+        } else if id.starts_with(&self.prefix) {
+            Ok(&self.tracker)
+        } else {
+            Err(format!("unknown tracker prefix for {id}"))
+        }
+    }
+
     pub fn short<'a>(&self, id: &'a str) -> &'a str {
-        id.strip_prefix(&self.prefix).unwrap_or(id)
+        id.strip_prefix(&self.prefix)
+            .or_else(|| id.strip_prefix(&self.reserve_prefix))
+            .map_or(id, std::convert::identity)
     }
 
     pub fn arguments(&self, id: &str, key: &str) -> Vec<String> {
+        let tracker = if self.is_reserve(id) {
+            let Ok(path) = self.tracker_for(id) else {
+                return Vec::new();
+            };
+            path
+        } else {
+            self.tracker.as_path()
+        };
         let holes = [
             ("{id}", self.short(id).to_owned()),
             ("{key}", key.to_owned()),
             ("{workflow}", self.workflow.display().to_string()),
-            ("{tracker}", self.tracker.display().to_string()),
+            ("{tracker}", tracker.display().to_string()),
             ("{verus}", self.verus.display().to_string()),
             ("{reference}", self.reference.display().to_string()),
             ("{catalog}", self.catalog.display().to_string()),
@@ -151,6 +186,7 @@ impl Config {
             &mut config.catalog,
         ]
         .into_iter()
+        .chain(&mut config.reserve_tracker)
         .chain(&mut config.disks)
         {
             *path = expand(path, home);
@@ -178,13 +214,37 @@ impl Config {
             &self.reference,
             &self.catalog,
         ];
-        if paths.iter().any(|p| !p.is_absolute()) {
+        if paths
+            .into_iter()
+            .chain(&self.reserve_tracker)
+            .any(|p| !p.is_absolute())
+        {
             return Err("paths must be absolute or start with ~/".to_owned());
         }
         if base.starts_with(&tracker) || tracker.starts_with(&base) {
             return Err("the base clone overlaps the tracker checkout".to_owned());
         }
         let catalog = real(&self.catalog);
+        if self.prefix.trim().is_empty()
+            || self.reserve_prefix.trim().is_empty()
+            || self.prefix.starts_with(&self.reserve_prefix)
+            || self.reserve_prefix.starts_with(&self.prefix)
+        {
+            return Err(
+                "prefix and reserve_prefix must be nonempty and non-overlapping".to_owned(),
+            );
+        }
+        if let Some(path) = &self.reserve_tracker {
+            let reserve = real(path);
+            if [&base, &tracker, &catalog, &real(&self.state)]
+                .into_iter()
+                .any(|other| reserve.starts_with(other) || other.starts_with(&reserve))
+            {
+                return Err(
+                    "reserve_tracker overlaps the tracker, base, catalog or state".to_owned(),
+                );
+            }
+        }
         if [&base, &tracker]
             .iter()
             .any(|other| catalog.starts_with(other) || other.starts_with(&catalog))
@@ -198,13 +258,16 @@ impl Config {
             return Err("tries, poll_seconds and watch_seconds must be positive".to_owned());
         }
         if let Some(arg) = self
-            .arguments("x", "x")
+            .arguments(&format!("{}x", self.prefix), "x")
             .iter()
             .find(|arg| arg.contains('{'))
         {
             return Err(format!("start has an unknown placeholder: {arg}"));
         }
-        for hole in ["{id}", "{key}"] {
+        for hole in ["{id}", "{key}"]
+            .into_iter()
+            .chain(self.reserve_tracker.as_ref().map(|_| "{tracker}"))
+        {
             if !self.start.iter().any(|arg| arg.contains(hole)) {
                 return Err(format!("start has no {hole}"));
             }
@@ -257,6 +320,75 @@ mod tests {
             "typo = 1",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reserve_briefs_use_the_full_prefix_and_matching_tracker() -> Result<(), String> {
+        let home = Path::new("/nowhere/home");
+        let config = Config::parse(
+            "tracker = '~/primary'\nreserve_tracker = '~/backup'\nreserve_prefix = 'extra-work-'",
+            home,
+        )?;
+        assert!(config.is_reserve("extra-work-42"));
+        assert!(!config.is_reserve("extra-42"));
+        assert!(!config.is_reserve("aws-inventory-v2-extra-work-42"));
+        assert!(config.tracker_for("extra-42").is_err());
+        assert_eq!(config.short("extra-42"), "extra-42");
+        for (id, directory) in [
+            ("aws-inventory-v2-42", "primary"),
+            ("extra-work-42", "backup"),
+        ] {
+            let path = home.join(directory);
+            assert_eq!(config.tracker_for(id)?, path.as_path());
+            let args = config.arguments(id, "key");
+            assert!(args.iter().any(|arg| arg == "bead=42"));
+            assert!(args.contains(&format!("tracker={}", path.display())));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reserve_is_optional_but_never_routes_to_primary_when_missing() -> Result<(), String> {
+        let config = Config::parse("start = ['{id}', '{key}']", Path::new("/nowhere/home"))?;
+        assert!(config.reserve_tracker.is_none());
+        assert!(config.is_reserve("reserve-42"));
+        assert!(config.tracker_for("reserve-42").is_err());
+        assert!(config.arguments("reserve-42", "key").is_empty());
+        assert_eq!(config.arguments("x", "key"), ["--json", "x", "key"]);
+        Ok(())
+    }
+
+    #[test]
+    fn reserve_requires_isolated_paths_prefixes_and_tracker_placeholder() {
+        let parse = |text: &str| Config::parse(text, Path::new("/nowhere/home"));
+        for invalid in [
+            "relative",
+            "~/.local/share/csf",
+            "~/.local/share/csf/live-tracker",
+            "~/.local/share/csf/aws-inventory-v2/sub",
+            "~/.local/share/csf/catalog/sub",
+            "~/.local/state/csf-feed",
+            "~/other/../.local/state/csf-feed",
+        ] {
+            assert!(
+                parse(&format!("reserve_tracker = '{invalid}'")).is_err(),
+                "{invalid}"
+            );
+        }
+        for invalid in [
+            "prefix = ''",
+            "reserve_prefix = ' '",
+            "prefix = 'reserve-'",
+            "prefix = 'res'",
+            "prefix = 'reserve-more-'",
+            "start = ['{id}', '{key}']",
+            "reserve_prefix = 'x'\nstart = ['{id}', '{key}', '{tracker}', '{unknown}']",
+        ] {
+            assert!(
+                parse(&format!("reserve_tracker = '~/backup'\n{invalid}")).is_err(),
+                "{invalid}"
+            );
         }
     }
 }
