@@ -9,6 +9,8 @@ type Checked<T = ()> = Result<T, String>;
 
 #[path = "defects/batch.rs"]
 mod batch;
+#[path = "defects/mutation.rs"]
+mod mutation;
 #[path = "defects/titania.rs"]
 mod titania;
 
