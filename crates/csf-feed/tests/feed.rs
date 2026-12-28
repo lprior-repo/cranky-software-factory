@@ -46,8 +46,8 @@ exec git "$@"
 const FABRO: &str = r#"#!/bin/sh
 here=$PWD; cd "$WORLD" && echo "fabro $*" >> log
 [ -e fabro-down ] && exit 1
-read -r kind reason < outcome
 row() { read -r key < "runs/$1/key"
+  if [ -f "runs/$1/outcome" ]; then read -r kind reason < "runs/$1/outcome"; else read -r kind reason < outcome; fi
   printf '{"run_id":"%s","status":{"kind":"%s","reason":"%s"},"labels":{"csf-feed":"%s"},' "$1" "$kind" "$reason" "$key"
   printf '"conclusion":{"final_git_commit_sha":"%s"},' "$(git -C "runs/$1/work" rev-parse HEAD)"
   printf '"sandbox":{"instance":{"runtime":{"working_directory":"%s"}}}}' "$WORLD/runs/$1/work"; }
@@ -540,3 +540,6 @@ fn run_waits_for_a_tracker_then_drains_in_order() -> Outcome {
     kill(daemon)?;
     result
 }
+
+#[path = "feed/parallel.rs"]
+mod parallel;
