@@ -9,6 +9,8 @@ type Checked<T = ()> = Result<T, String>;
 
 #[path = "defects/batch.rs"]
 mod batch;
+#[path = "defects/titania.rs"]
+mod titania;
 
 const PROOF_GATES: [&str; 8] = [
     "veil", "tla", "conform", "flux", "verus", "kani", "mutants", "fuzz",
@@ -788,7 +790,11 @@ fn proof_gates_reject_their_defects() -> Checked {
     let chosen: Vec<&str> = if wanted == "all" {
         PROOF_GATES.to_vec()
     } else {
-        wanted.split(',').map(str::trim).collect()
+        wanted
+            .split(',')
+            .map(str::trim)
+            .filter(|gate| *gate != "titania")
+            .collect()
     };
     if let Some(unknown) = chosen.iter().find(|gate| !PROOF_GATES.contains(gate)) {
         return Err(format!(
