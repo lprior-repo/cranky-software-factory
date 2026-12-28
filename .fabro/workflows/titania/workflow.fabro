@@ -1,0 +1,20 @@
+digraph Titania {
+    graph [goal="Check the Titania source tree with Moon CI and its production release proof", stall_timeout="3h"]
+    start [shape=Mdiamond, label="Start"]
+    exit [shape=Msquare, label="Exit"]
+    verify [
+        label="Titania CI and release",
+        shape=parallelogram,
+        timeout="3h",
+        max_retries=0,
+        on_failure="exit",
+        script="set -eu
+for remote in $(git remote); do git remote set-url --push \"$remote\" no-push; done
+MOON_DIR={{ inputs.moon_dir }}
+case \"$MOON_DIR\" in /*) test -x \"$MOON_DIR/moon\" ;; *) exit 1 ;; esac
+export PATH=\"$MOON_DIR:$PATH\"
+moon --version
+exec bwrap --bind / / --dev /dev --bind \"$PWD\" /mnt --chdir /mnt --setenv PWD /mnt -- csf-contract titania {{ inputs.tree }} {{ inputs.verus_root }}"
+    ]
+    start -> verify -> exit
+}

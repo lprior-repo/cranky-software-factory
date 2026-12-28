@@ -28,7 +28,7 @@ R={{ inputs.reference }}
 bad=0
 miss() { echo \"MISSING: $1\"; bad=1; }
 case \"$S\" in ''|*[!a-z0-9-]*) echo 'bad slice name'; exit 1;; esac
-for t in csf git python3 timeout java tlc lake verus cargo cargo-kani cargo-flux cargo-mutants; do
+for t in csf git csf-contract timeout java tlc lake verus cargo cargo-kani cargo-flux cargo-mutants; do
   command -v \"$t\" >/dev/null || miss \"$t is not on PATH\"
 done
 for t in fuzz clippy fmt; do
@@ -202,42 +202,11 @@ echo \"restored $TREE\""
     tally [
         label="Tally Verdicts",
         shape=parallelogram,
-        language="python",
         timeout="5m",
         max_retries=0,
         stdin_source="context.parallel.results",
         output_schema="routing",
-        script="import json, sys
-
-results = json.load(sys.stdin)
-verdicts = []
-for who in ('red_team', 'judge'):
-    votes = []
-    findings = []
-    for result in results:
-        if result.get('id') != who:
-            continue
-        said = result.get('context_updates') or {}
-        vote = said.get(who + '_verdict')
-        if vote != 'rejected' and result.get('status') != 'succeeded':
-            vote = 'missing'
-        votes.append(vote)
-        finding = said.get(who + '_findings')
-        if finding:
-            findings.append(finding)
-    verdict = 'missing'
-    if 'rejected' in votes:
-        verdict = 'rejected'
-    elif votes == ['satisfied']:
-        verdict = 'satisfied'
-    verdicts.append(verdict)
-    print('## ' + who + ': ' + verdict)
-    for finding in findings or ['(no findings)']:
-        print(finding)
-
-overall = next((v for v in ('rejected', 'missing') if v in verdicts), 'satisfied')
-print(json.dumps({'context_updates': {'review_verdict': overall}}))
-"
+        script="csf-contract tally"
     ]
 
     certify [

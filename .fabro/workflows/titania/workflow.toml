@@ -1,0 +1,11 @@
+_version = 1
+
+[workflow]
+graph = "workflow.fabro"
+
+[run.run_branch]
+enabled = true
+push = false
+
+[run.environment.env]
+GIT_OPTIONAL_LOCKS = "0"

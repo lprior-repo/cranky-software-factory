@@ -49,7 +49,10 @@ fn confirmed(code: Option<i32>, text: &str, witness: Option<&str>) -> bool {
 }
 
 fn check(work: &Path, log: &mut File, witness: Option<&str>) -> io::Result<()> {
-    let rule = witness.unwrap_or(RULES);
+    let rule = match witness {
+        Some(name) => name,
+        None => RULES,
+    };
     fs::write(
         work.join("FactoryBatch.cfg"),
         format!("SPECIFICATION FactoryHistory\nINVARIANT {rule}\nCHECK_DEADLOCK TRUE\n"),

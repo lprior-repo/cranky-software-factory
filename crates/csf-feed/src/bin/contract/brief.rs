@@ -34,10 +34,7 @@ fn show(item: &str, tracker: &str) -> Result<Value, String> {
         if got.status.success() {
             let items: Vec<Value> =
                 serde_json::from_slice(&got.stdout).map_err(|e| format!("bd show: {e}"))?;
-            return items
-                .into_iter()
-                .next()
-                .ok_or_else(|| "bd show returned no item".into());
+            return requested_item(items, item);
         }
         if attempt == 5 {
             let error = String::from_utf8_lossy(&got.stderr);
@@ -52,8 +49,19 @@ fn show(item: &str, tracker: &str) -> Result<Value, String> {
     Err("bd show failed".into())
 }
 
+fn requested_item(mut items: Vec<Value>, item: &str) -> Result<Value, String> {
+    let bead = items.pop().ok_or("bd show returned no item")?;
+    let id = field(&bead, "id");
+    if !items.is_empty() || (id != item && !id.ends_with(&format!("-{item}"))) {
+        return Err(format!(
+            "expected exactly one result for {item}, got {id:?}"
+        ));
+    }
+    Ok(bead)
+}
+
 fn field<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
+    value.get(key).and_then(Value::as_str).map_or("", |s| s)
 }
 
 fn markdown(bead: &Value) -> Result<String, String> {
@@ -161,7 +169,10 @@ fn tally(results: &[Value]) -> String {
         let mut votes = Vec::new();
         let mut findings = Vec::new();
         for result in results.iter().filter(|r| field(r, "id") == who) {
-            let said = result.get("context_updates").unwrap_or(&Value::Null);
+            let Some(said) = result.get("context_updates") else {
+                votes.push("missing");
+                continue;
+            };
             let vote = field(said, &format!("{who}_verdict"));
             votes.push(
                 if vote == "rejected" || field(result, "status") == "succeeded" {
@@ -197,6 +208,16 @@ fn tally(results: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brief_requires_exactly_one_matching_issue() -> Result<(), String> {
+        let bead = json!({"id":"project-aib16"});
+        assert_eq!(requested_item(vec![bead.clone()], "aib16")?, bead);
+        assert!(requested_item(vec![bead.clone()], "aib1").is_err());
+        assert!(requested_item(vec![bead.clone(), bead], "aib16").is_err());
+        assert!(requested_item(vec![], "aib16").is_err());
+        Ok(())
+    }
 
     #[test]
     fn brief_preserves_sections_and_requires_actionable_content() -> Result<(), String> {

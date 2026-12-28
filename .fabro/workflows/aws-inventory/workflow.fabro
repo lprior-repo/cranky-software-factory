@@ -26,12 +26,11 @@ ID={{ inputs.bead }}
 bad=0
 miss() { echo \"MISSING: $1\"; bad=1; }
 case \"$ID\" in ''|*[!a-z0-9]*) echo 'bad item id: use the short id, such as aib16'; exit 1;; esac
-for t in csf git bd python3 bwrap timeout java tlc lake flux verify-scoped cargo rustfmt cargo-kani cargo-mutants; do
+for t in csf git bd csf-contract bwrap timeout java tlc lake flux verify-scoped cargo rustfmt cargo-kani cargo-mutants; do
   command -v \"$t\" >/dev/null || miss \"$t is not on PATH\"
 done
 cargo clippy --version >/dev/null 2>&1 || miss 'cargo clippy'
 test -x \"$HOME/.local/bin/titania-check\" || miss 'executable Titania checker ($HOME/.local/bin/titania-check)'
-test -f {{ inputs.reference }}/../contracts/integrity.py || miss 'contracts/integrity.py'
 test -x {{ inputs.verus }} || miss 'the Verus binary (input verus)'
 test -d \"${VEIL_HOME:-$HOME/.local/share/veil}\" || miss 'Veil checkout (VEIL_HOME)'
 test -d {{ inputs.reference }}/slices || miss 'the reference project'
@@ -53,43 +52,11 @@ exit $bad"
     brief [
         label="Read Brief from Tracker",
         shape=parallelogram,
-        language="python",
         timeout="15m",
         max_retries=0,
         on_failure="exit",
         output_schema="routing",
-        script="import json, pathlib, shlex, subprocess, sys, time
-
-item = {{ inputs.bead }}
-show = ['bd', '-C', {{ inputs.tracker }}, '--readonly', 'show', item, '--json']
-for attempt in range(5):
-    got = subprocess.run(show, capture_output=True, text=True, timeout=120)
-    if got.returncode == 0:
-        break
-    time.sleep(10)
-else:
-    sys.exit('bd show failed: ' + got.stderr[-500:])
-bead = json.loads(got.stdout)[0]
-if not (bead.get('description') or bead.get('acceptance_criteria')):
-    sys.exit('the item has no description and no acceptance criteria')
-
-parts = ['# ' + bead['id'] + ': ' + bead.get('title', '')]
-for key in ('description', 'design', 'acceptance_criteria', 'notes'):
-    if bead.get(key):
-        parts.append('## ' + key.replace('_', ' ').capitalize() + chr(10) * 2 + bead[key])
-parents = ['- ' + d.get('id', '') + ': ' + d.get('title', '') for d in bead.get('dependencies') or []]
-if parents:
-    parts.append('## Depends on' + chr(10) * 2 + chr(10).join(parents))
-path = pathlib.Path('.csf/brief') / (item + '.md')
-path.parent.mkdir(parents=True, exist_ok=True)
-path.write_text((chr(10) * 2).join(parts) + chr(10))
-
-git = lambda *a: subprocess.run(['git', *a], check=True, capture_output=True, text=True).stdout.strip()
-base, blob = git('rev-parse', 'HEAD'), git('hash-object', '-w', str(path))
-pathlib.Path('.csf/env').write_text('export CSF_BASE=' + base + chr(10) + 'export VERUS_BIN=' + shlex.quote({{ inputs.verus }}) + chr(10))
-print(path.read_text())
-print(json.dumps({'context_updates': {'base_seal': base + ' ' + blob}}))
-"
+        script="csf-contract brief {{ inputs.bead }} {{ inputs.tracker }} {{ inputs.verus }}"
     ]
 
     write_spec [
@@ -121,7 +88,7 @@ if remarks '*.tla' '^[+].*([(][*]|[\\\\][*])' || remarks '*.lean' '^[+](.*[[:spa
   echo 'COMMENTS: this repository allows none. Remove the lines above.'; exit 1; fi
 TREE=$(git write-tree)
 CSF_BASE=$BASE csf repo spec \"$ID\" 2>&1
-python3 -I {{ inputs.reference }}/../contracts/check.py \"$ID\" \"$TREE\" 2>&1
+csf-contract batch \"$ID\" \"$TREE\" 2>&1
 echo '{\"context_updates\":{\"spec_verdict\":\"pending\",\"spec_seal\":\"'\"$BASE $TREE $BRIEF\"'\"}}'"
     ]
 
@@ -200,7 +167,7 @@ remarks() { git diff --cached -U0 \"$BASE\" -- \"$1\" | grep -nE \"$2\"; }
 if remarks '*.rs' '^[+](.*[[:space:];{}(),])?(//|/[*])' || remarks '*.toml' '^[+][[:space:]]*#'; then
   echo 'COMMENTS: this repository allows none. Remove the lines above.'; exit 1; fi
 TREE=$(git write-tree)
-python3 -I {{ inputs.reference }}/../contracts/integrity.py \"$BASE\" \"$TREE\" 2>&1
+csf-contract integrity \"$BASE\" \"$TREE\" 2>&1
 CSF_BASE=$BASE VERUS_BIN={{ inputs.verus }} csf repo verify \"$ID\" 2>&1
 echo '{\"context_updates\":{\"verified_seal\":\"'\"$BASE $TREE\"'\"}}'"
     ]
@@ -256,42 +223,11 @@ echo \"restored $2\""
     tally [
         label="Tally Verdicts",
         shape=parallelogram,
-        language="python",
         timeout="5m",
         max_retries=0,
         stdin_source="context.parallel.results",
         output_schema="routing",
-        script="import json, sys
-
-results = json.load(sys.stdin)
-verdicts = []
-for who in ('red_team', 'judge'):
-    votes = []
-    findings = []
-    for result in results:
-        if result.get('id') != who:
-            continue
-        said = result.get('context_updates') or {}
-        vote = said.get(who + '_verdict')
-        if vote != 'rejected' and result.get('status') != 'succeeded':
-            vote = 'missing'
-        votes.append(vote)
-        finding = said.get(who + '_findings')
-        if finding:
-            findings.append(finding)
-    verdict = 'missing'
-    if 'rejected' in votes:
-        verdict = 'rejected'
-    elif votes == ['satisfied']:
-        verdict = 'satisfied'
-    verdicts.append(verdict)
-    print('## ' + who + ': ' + verdict)
-    for finding in findings or ['(no findings)']:
-        print(finding)
-
-overall = next((v for v in ('rejected', 'missing') if v in verdicts), 'satisfied')
-print(json.dumps({'context_updates': {'review_verdict': overall}}))
-"
+        script="csf-contract tally"
     ]
 
     certify [
@@ -307,7 +243,7 @@ print(json.dumps({'context_updates': {'review_verdict': overall}}))
 set -- $(cat)
 git add -A
 test \"$(git write-tree)\" = \"$2\" || { echo 'the reviewed tree changed'; exit 1; }
-python3 -I {{ inputs.reference }}/../contracts/integrity.py \"$1\" \"$2\" 2>&1
+csf-contract integrity \"$1\" \"$2\" 2>&1
 CSF_BASE=$1 VERUS_BIN={{ inputs.verus }} csf repo certify {{ inputs.bead }} 2>&1"
     ]
 

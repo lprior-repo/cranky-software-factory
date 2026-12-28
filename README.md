@@ -65,13 +65,24 @@ tool. The link between TLA+ and Rust is checked only within TLC's bounds.
 
 - `crates/csf`: the gate runner
 - `crates/csf-kit`: write-ahead log, retries, simulator, server and twin for a slice
-- `crates/csf-feed`: starts runs from a project's `bd` tracker, one at a time
+- `crates/csf-feed`: builds `csf-feed` for dispatch and `csf-contract` for Fabro workers
 - `reference/holds`: a worked example, credit holds with eight requirements
 - `template`: what `csf new` writes
 - `.fabro/workflows`: the pipeline
 - `skill/verified-slice`: instructions for coding agents
 
 ## Continuous local dispatch
+
+Install both Rust binaries on the worker PATH before enabling dispatch:
+
+```sh
+cargo install --locked --path crates/csf-feed --bins
+```
+
+Both review workflows use `csf-contract tally`. Approval requires one successful
+vote from each reviewer. A failed reviewer can block but never approve. The AWS
+workflow also uses `csf-contract brief` to check the tracker response and seal
+the matching issue and base commit.
 
 `csf-feed once` exits after one item. Use `csf-feed run` under the user
 service to keep picking work, one item at a time. The service uses
@@ -116,6 +127,44 @@ To pause **new claims** instead, create `~/.local/state/csf-feed/stop`. The
 current job continues. Remove the stop file to resume. Restart the feeder
 after editing its configuration.
 
+## Checking changes with Titania
+
+New AWS inventory Fabro runs require Linux `bwrap` and a trusted
+`~/.local/bin/titania-check` outside the project being reviewed. Build the
+pinned Titania checkout with `moon-agent run titania:build --force` and install
+`target/release/titania-check` there. Never install a candidate's binary as its
+own checker.
+
+Before `csf repo verify` and again before `csf repo certify`, `csf-contract
+integrity BASE TREE` scans the base and staged trees concurrently in fresh,
+network-disabled workspaces. The two checks do not replace any `csf` gates.
+Only identical existing `BYPASS_CARGO_LINTS_WEAKENING` findings can carry
+over, up to their original count. An increase, a changed test, a missing
+receipt, or a failed scanner blocks the change. A pass means no new findings,
+not a clean baseline. Compare the `before`, `after` and `new` arrays in
+`.csf/logs/titania/`. Test with:
+
+```sh
+CSF_PROOF_DEFECTS=titania cargo test -p csf --test defects titania::
+```
+
+The separate `titania` workflow checks Titania itself. From a **disposable,
+push-disabled local clone** of the trusted Titania revision, set `FACTORY` to
+the factory's absolute path and `TITANIA_VERUS_ROOT` to the distribution in
+`.titania/production-proof.lock`. Put the workspace-pinned Moon on PATH.
+
+```sh
+fabro --no-upgrade-check run --environment local \
+  -I tree="$(git rev-parse 'HEAD^{tree}')" \
+  -I moon_dir="$(dirname "$(command -v moon)")" \
+  -I verus_root="$TITANIA_VERUS_ROOT" \
+  "$FACTORY/.fabro/workflows/titania/workflow.toml"
+```
+
+This runs Moon CI with `--force`, requires all 29 tasks including release,
+checks fresh test results, and validates both production proof receipts against
+their recorded inputs. It neither migrates the tracker nor claims a ticket.
+
 ## Reviewing a batch specification
 
 Before freezing a model, compare its verdict with the brief, not just the
@@ -132,9 +181,9 @@ revision and failing input for review, even when the configured gates pass.
 
 The AWS inventory Fabro workflow enforces this example for `aib16`. After
 `csf repo spec`, `spec_gate` reads `AssessmentAib16.tla` from the exact Git
-tree proposed for review. It runs the factory's `reference/contracts/aib16/`
-checks in a temporary directory, not the writer's TLC configurations. Keep
-`reference/contracts` alongside the `reference/holds` workflow input.
+tree proposed for review. `csf-contract batch` runs the factory's embedded
+`reference/contracts/aib16/FactoryBatch.tla` in a temporary directory, not
+the writer's TLC configurations. Rebuild the worker after changing that model.
 
 The replay checks batch verdicts and zero-value buckets, then requires six
 reachable cases: unknown and unreadable in each order, rejection after success,
@@ -157,7 +206,7 @@ your current branch to `origin`, so start them from a clone that cannot push.
 
 ## Get all the code
 
-`crates/csf/sources.tsv` pins the exact commit of every tool: Fabro, Veil, Flux,
+`crates/csf/sources.tsv` pins the exact commit of every tool: Fabro, Titania, Veil, Flux,
 Verus, Kani, TLA+, `cargo-mutants`, `cargo-fuzz`, and the model servers Basalt and
 NInfer-all.
 
