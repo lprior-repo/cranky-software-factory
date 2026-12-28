@@ -138,6 +138,30 @@ To pause **new claims** instead, create `~/.local/state/csf-feed/stop`. The
 active jobs continue. Remove the stop file to resume. Restart the feeder
 after editing its configuration.
 
+### Supplying reserve work
+
+An optional `reserve_tracker` names a separate, authoritative Beads workspace
+for **new** jobs, never a mirror of the main queue. For example:
+
+```toml
+reserve_tracker = "~/.local/share/csf/relation-reserve"
+reserve_prefix = "reserve-"
+```
+
+Use a distinct prefix and lowercase alphanumeric short IDs beginning with
+`rv`, such as `reserve-rv0001`. Reserve these short IDs across both trackers:
+branch names and proof paths use the short ID. A missing or misdirected
+tracker or a detected ID collision stops intake. `plan` shows both queues,
+primary first. Within each queue the usual dependency and priority ordering
+applies. Both share one `max_parallel` limit, disk check and stop file.
+Use `{tracker}` in a custom `start` command so the workflow reads its brief
+from the same workspace as the claim.
+
+Keep both paths and prefixes stable until all active jobs have settled.
+To remove the reserve, pause intake, drain active jobs, remove the reserve
+settings and reload the feeder before resuming. A kept result is still a
+local branch for review, not a merged change or a closed ticket.
+
 ## Checking changes with Titania
 
 New AWS inventory Fabro runs require Linux `bwrap` and a trusted

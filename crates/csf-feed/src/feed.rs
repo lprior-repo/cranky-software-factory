@@ -7,6 +7,7 @@ use crate::{
     world::{replace, World},
 };
 use std::{
+    collections::BTreeSet,
     fs::{self, File, TryLockError},
     path::PathBuf,
     thread,
@@ -58,7 +59,19 @@ pub fn alive(config: &Config) -> bool {
 
 fn survey(config: &Config, world: &World, base: &str, state: &State) -> Result<Scan, String> {
     let (owned, kept) = (world.owned()?, world.kept()?);
-    let graph = Graph::new(world.blocked()?);
+    let blocked = world.blocked(&config.prefix)?;
+    let mut primary = world.ready(&config.prefix)?;
+    let mut names = BTreeSet::new();
+    if config.reserve_tracker.is_some() {
+        for id in primary
+            .iter()
+            .map(|b| &b.id)
+            .chain(blocked.iter().map(|b| &b.id))
+        {
+            names.insert(config.short(id).to_owned());
+        }
+    }
+    let graph = Graph::new(blocked);
     let view = View {
         base,
         prefix: &config.prefix,
@@ -69,9 +82,51 @@ fn survey(config: &Config, world: &World, base: &str, state: &State) -> Result<S
         first: &config.first,
         graph: &graph,
     };
-    let mut ready = world.ready()?;
-    ready.retain(|bead| !state.active().any(|job| job.id == bead.id));
-    Ok(scan(ready, &view, world.now()))
+    let inactive = |bead: &Bead| {
+        !state
+            .active()
+            .any(|job| config.short(&job.id) == config.short(&bead.id))
+    };
+    primary.retain(inactive);
+    let mut found = scan(primary, &view, world.now());
+    if config.reserve_tracker.is_some() {
+        let prefix = &config.reserve_prefix;
+        world.check_source(prefix)?;
+        let mut reserve = world.ready(prefix)?;
+        let blocked = world.blocked(prefix)?;
+        for id in reserve
+            .iter()
+            .map(|b| &b.id)
+            .chain(blocked.iter().map(|b| &b.id))
+        {
+            let short = config.short(id);
+            if !id.starts_with(prefix)
+                || !short.starts_with("rv")
+                || !short
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            {
+                return Err(format!("invalid reserve id: {id}"));
+            }
+            if names.contains(short) {
+                return Err(format!("ambiguous tracker id: {short}"));
+            }
+        }
+        reserve.retain(inactive);
+        let graph = Graph::new(blocked);
+        let extra = scan(
+            reserve,
+            &View {
+                prefix,
+                graph: &graph,
+                ..view
+            },
+            found.at,
+        );
+        found.waiting.extend(extra.waiting);
+        found.skipped.extend(extra.skipped);
+    }
+    Ok(found)
 }
 
 pub fn plan(config: &Config) -> Result<String, String> {
@@ -331,7 +386,7 @@ impl<'a> Feed<'a> {
     }
 
     fn claim(&mut self, current: Current) -> Result<Pace, String> {
-        self.world.check_tracker()?;
+        self.world.check_source(&current.id)?;
         let me = &self.config.actor;
         let mut holder = self.world.show(&current.id)?.holder(me);
         let mut error = None;
@@ -364,7 +419,7 @@ impl<'a> Feed<'a> {
                 message,
             );
         }
-        self.world.check_tracker()?;
+        self.world.check_source(&current.id)?;
         match self.world.launch(&current.id, &current.base, &current.key) {
             Ok(run) => {
                 let message = format!("started run {run} for {}", current.id);
@@ -406,7 +461,7 @@ impl<'a> Feed<'a> {
                 return match self.world.find(&current.key)? {
                     Some(_) => Err(why),
                     None => self.fail(current, Some(id), format!("the run is gone: {why}")),
-                }
+                };
             }
         };
         let mut note = match progress(&run.kind, &run.reason) {
@@ -430,7 +485,7 @@ impl<'a> Feed<'a> {
                         Some(id),
                         format!("run succeeded but was not kept: {why}"),
                     ),
-                }
+                };
             }
             Progress::Unstarted => {
                 self.world.start(&id)?;

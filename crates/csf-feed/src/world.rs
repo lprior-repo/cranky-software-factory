@@ -158,12 +158,21 @@ impl World<'_> {
         Ok(least)
     }
 
-    fn bd(&self, args: &[&str]) -> Result<Ran, String> {
-        run(&self.0.tracker, QUICK, &self.0.bd, args)
+    fn bd(&self, id: &str, args: &[&str]) -> Result<Ran, String> {
+        run(self.0.tracker_for(id)?, QUICK, &self.0.bd, args)
     }
 
     pub fn check_tracker(&self) -> Result<(), String> {
-        let root = &self.0.tracker;
+        self.check_source(&self.0.prefix)
+    }
+
+    pub fn check_source(&self, id: &str) -> Result<(), String> {
+        let root = self.0.tracker_for(id)?;
+        let expected = if self.0.is_reserve(id) {
+            &self.0.reserve_prefix
+        } else {
+            &self.0.prefix
+        };
         let beads = root.join(".beads");
         let metadata = beads.join("metadata.json");
         if root.is_symlink()
@@ -177,38 +186,41 @@ impl World<'_> {
             return Err(format!("waiting for tracker at {}", metadata.display()));
         }
         let out = self
-            .bd(&["--readonly", "where", "--json"])?
+            .bd(id, &["--readonly", "where", "--json"])?
             .good("bd where")?;
         let found = json(&out, "bd where")?;
         let prefix = text(&found, "/prefix").ok_or("tracker has no prefix")?;
         let path = text(&found, "/path").ok_or("tracker has no path")?;
-        if Path::new(&path) != beads || format!("{prefix}-") != self.0.prefix {
+        if Path::new(&path) != beads || format!("{prefix}-") != *expected {
             return Err(format!(
                 "wrong tracker: got {path} ({prefix}-), expected {} ({})",
                 beads.display(),
-                self.0.prefix
+                expected
             ));
         }
         Ok(())
     }
 
-    pub fn ready(&self) -> Result<Vec<Bead>, String> {
+    pub fn ready(&self, prefix: &str) -> Result<Vec<Bead>, String> {
         let out = self
-            .bd(&["--readonly", "ready", "--json", "--limit", "0", "--brief"])?
+            .bd(
+                prefix,
+                &["--readonly", "ready", "--json", "--limit", "0", "--brief"],
+            )?
             .good("bd ready")?;
         serde_json::from_str(&out).map_err(|e| format!("bd ready printed bad JSON: {e}"))
     }
 
-    pub fn blocked(&self) -> Result<Vec<Blocked>, String> {
+    pub fn blocked(&self, prefix: &str) -> Result<Vec<Blocked>, String> {
         let out = self
-            .bd(&["--readonly", "blocked", "--json"])?
+            .bd(prefix, &["--readonly", "blocked", "--json"])?
             .good("bd blocked")?;
         serde_json::from_str(&out).map_err(|e| format!("bd blocked printed bad JSON: {e}"))
     }
 
     pub fn show(&self, id: &str) -> Result<Bead, String> {
         let out = self
-            .bd(&["--readonly", "show", id, "--json"])?
+            .bd(id, &["--readonly", "show", id, "--json"])?
             .good("bd show")?;
         let found: Vec<Bead> =
             serde_json::from_str(&out).map_err(|e| format!("bd show printed bad JSON: {e}"))?;
@@ -219,43 +231,52 @@ impl World<'_> {
     }
 
     pub fn claim(&self, id: &str) -> Result<(), String> {
-        self.bd(&[
-            "--sandbox",
-            "--actor",
-            &self.0.actor,
-            "update",
+        self.bd(
             id,
-            "--claim",
-        ])?
+            &[
+                "--sandbox",
+                "--actor",
+                &self.0.actor,
+                "update",
+                id,
+                "--claim",
+            ],
+        )?
         .good("bd claim")
         .map(drop)
     }
 
     pub fn heartbeat(&self, id: &str) -> Result<(), String> {
-        self.check_tracker()?;
-        self.bd(&["--sandbox", "--actor", &self.0.actor, "heartbeat", id])?
-            .good("bd heartbeat")
-            .map(drop)
+        self.check_source(id)?;
+        self.bd(
+            id,
+            &["--sandbox", "--actor", &self.0.actor, "heartbeat", id],
+        )?
+        .good("bd heartbeat")
+        .map(drop)
     }
 
     pub fn release(&self, id: &str) -> Result<(), String> {
-        self.check_tracker()?;
+        self.check_source(id)?;
         let actor = self.0.actor.as_str();
-        let ran = self.bd(&[
-            "--sandbox",
-            "--actor",
-            actor,
-            "update",
+        let ran = self.bd(
             id,
-            "--status",
-            "open",
-            "--assignee",
-            "",
-            "--if-assignee",
-            actor,
-            "--if-status",
-            "in_progress",
-        ])?;
+            &[
+                "--sandbox",
+                "--actor",
+                actor,
+                "update",
+                id,
+                "--status",
+                "open",
+                "--assignee",
+                "",
+                "--if-assignee",
+                actor,
+                "--if-status",
+                "in_progress",
+            ],
+        )?;
         if ran.code == 13 {
             Ok(())
         } else {

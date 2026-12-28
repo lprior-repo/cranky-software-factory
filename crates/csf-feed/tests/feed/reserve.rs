@@ -83,6 +83,7 @@ fn primary_precedes_higher_priority_reserve_and_restart_releases_in_place() -> O
     assert_eq!(w.launches(), 1);
     assert!(w.read("items/p-a").starts_with("in_progress|feeder|"));
     assert!(w.read("reserve/items/reserve-rv001").starts_with("open||"));
+    w.put("runs/R1/outcome", "succeeded completed\n")?;
     w.put("outcome", "running\n")?;
     let daemon = w.daemon()?;
     let running = w.until("run R2 for reserve-rv001: running");
