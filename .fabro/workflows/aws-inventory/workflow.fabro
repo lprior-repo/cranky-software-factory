@@ -7,8 +7,13 @@ digraph AwsInventory {
         loop_restart_signature_limit=100,
         max_node_visits=60,
         model_stylesheet="
+            {% if inputs.gpu_pair | default('normal') == 'reverse' %}
+            *       { provider: gpu3090; model: glimmer-3090; reasoning_effort: high; }
+            .review { provider: gpu5090; model: glimmer-5090; reasoning_effort: high; }
+            {% else %}
             *       { provider: gpu5090; model: glimmer-5090; reasoning_effort: high; }
             .review { provider: gpu3090; model: glimmer-3090; reasoning_effort: high; }
+            {% endif %}
         "
     ]
 

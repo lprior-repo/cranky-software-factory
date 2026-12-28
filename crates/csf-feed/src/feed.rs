@@ -160,7 +160,9 @@ pub fn plan(config: &Config) -> Result<String, String> {
     if let Some(next) = found.waiting.first() {
         out.push(format!(
             "command  fabro {}",
-            config.arguments(&next.bead.id, "KEY").join(" ")
+            config
+                .arguments(&next.bead.id, "KEY", state.next_pair(config.balance_gpus))
+                .join(" ")
         ));
     }
     out.push(format!(
@@ -379,6 +381,7 @@ impl<'a> Feed<'a> {
             title: bead.title,
             base: base.to_owned(),
             key,
+            gpu_pair: self.state.next_pair(self.config.balance_gpus),
             since,
             stage: Stage::Claiming,
         };
@@ -420,7 +423,7 @@ impl<'a> Feed<'a> {
             );
         }
         self.world.check_source(&current.id)?;
-        match self.world.launch(&current.id, &current.base, &current.key) {
+        match self.world.launch(&current) {
             Ok(run) => {
                 let message = format!("started run {run} for {}", current.id);
                 self.enter(current, Stage::Running { run }, message)

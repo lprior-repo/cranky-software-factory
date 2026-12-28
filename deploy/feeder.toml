@@ -1,4 +1,5 @@
 tracker = "~/.local/share/csf/live-tracker"
 max_parallel = 8
+balance_gpus = true
 poll_seconds = 60
 watch_seconds = 30

@@ -135,12 +135,30 @@ pub enum Stage {
     Settling { run: Option<String>, end: End },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GpuPair {
+    Normal,
+    Reverse,
+}
+
+impl GpuPair {
+    pub fn input(self) -> &'static str {
+        match self {
+            Self::Normal => "gpu_pair=normal",
+            Self::Reverse => "gpu_pair=reverse",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Current {
     pub id: String,
     pub title: String,
     pub base: String,
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_pair: Option<GpuPair>,
     pub since: u64,
     #[serde(flatten)]
     pub stage: Stage,
@@ -168,6 +186,24 @@ pub struct State {
 }
 
 impl State {
+    pub fn next_pair(&self, balance: bool) -> Option<GpuPair> {
+        if !balance {
+            return None;
+        }
+        let reverse = self
+            .active()
+            .filter(|job| job.gpu_pair == Some(GpuPair::Reverse))
+            .count();
+        let normal = self.active().count() - reverse;
+        Some(
+            if normal > reverse || (normal == reverse && self.records.len() % 2 == 1) {
+                GpuPair::Reverse
+            } else {
+                GpuPair::Normal
+            },
+        )
+    }
+
     pub fn active(&self) -> impl Iterator<Item = &Current> {
         self.current.iter().chain(&self.parallel)
     }
@@ -410,6 +446,13 @@ pub fn report(state: &State, alive: bool, now: u64) -> String {
         ));
         if let Some(note) = state.notices.get(&c.id) {
             out.push(format!("  {note}"));
+        }
+        if let Some(pair) = c.gpu_pair {
+            let route = match pair {
+                GpuPair::Normal => "5090 primary, 3090 review",
+                GpuPair::Reverse => "3090 primary, 5090 review",
+            };
+            out.push(format!("  GPU {route}"));
         }
     }
     out.push(format!(

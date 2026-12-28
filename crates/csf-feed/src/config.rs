@@ -1,3 +1,4 @@
+use crate::core::GpuPair;
 use serde::Deserialize;
 use std::{
     env, fs,
@@ -30,6 +31,7 @@ pub struct Config {
     pub first: Vec<String>,
     pub tries: usize,
     pub max_parallel: usize,
+    pub balance_gpus: bool,
     pub poll_seconds: u64,
     pub watch_seconds: u64,
     pub min_free_gb: u64,
@@ -75,6 +77,7 @@ impl Default for Config {
             first: Vec::new(),
             tries: 2,
             max_parallel: 1,
+            balance_gpus: false,
             poll_seconds: 300,
             watch_seconds: 60,
             min_free_gb: 100,
@@ -124,7 +127,7 @@ impl Config {
             .map_or(id, std::convert::identity)
     }
 
-    pub fn arguments(&self, id: &str, key: &str) -> Vec<String> {
+    pub fn arguments(&self, id: &str, key: &str, pair: Option<GpuPair>) -> Vec<String> {
         let tracker = if self.is_reserve(id) {
             let Ok(path) = self.tracker_for(id) else {
                 return Vec::new();
@@ -147,10 +150,16 @@ impl Config {
                 .iter()
                 .fold(arg.clone(), |arg, (hole, value)| arg.replace(hole, value))
         };
-        ["--json".to_owned()]
-            .into_iter()
-            .chain(self.start.iter().map(fill))
-            .collect()
+        let mut args = vec!["--json".to_owned()];
+        for arg in &self.start {
+            if arg == "{workflow}" {
+                if let Some(pair) = pair {
+                    args.extend(["-I".to_owned(), pair.input().to_owned()]);
+                }
+            }
+            args.push(fill(arg));
+        }
+        args
     }
 
     pub fn missing(&self) -> Option<String> {
@@ -201,6 +210,12 @@ impl Config {
     }
 
     fn check(&self) -> Result<(), String> {
+        if self.balance_gpus
+            && (self.start.iter().filter(|s| *s == "{workflow}").count() != 1
+                || self.start.iter().any(|s| s.contains("gpu_pair=")))
+        {
+            return Err("balance_gpus requires one standalone {workflow} and owns gpu_pair".into());
+        }
         if !(1..=8).contains(&self.max_parallel) {
             return Err("max_parallel must be between 1 and 8".to_owned());
         }
@@ -258,7 +273,7 @@ impl Config {
             return Err("tries, poll_seconds and watch_seconds must be positive".to_owned());
         }
         if let Some(arg) = self
-            .arguments(&format!("{}x", self.prefix), "x")
+            .arguments(&format!("{}x", self.prefix), "x", None)
             .iter()
             .find(|arg| arg.contains('{'))
         {
@@ -341,7 +356,7 @@ mod tests {
         ] {
             let path = home.join(directory);
             assert_eq!(config.tracker_for(id)?, path.as_path());
-            let args = config.arguments(id, "key");
+            let args = config.arguments(id, "key", None);
             assert!(args.iter().any(|arg| arg == "bead=42"));
             assert!(args.contains(&format!("tracker={}", path.display())));
         }
@@ -354,8 +369,8 @@ mod tests {
         assert!(config.reserve_tracker.is_none());
         assert!(config.is_reserve("reserve-42"));
         assert!(config.tracker_for("reserve-42").is_err());
-        assert!(config.arguments("reserve-42", "key").is_empty());
-        assert_eq!(config.arguments("x", "key"), ["--json", "x", "key"]);
+        assert!(config.arguments("reserve-42", "key", None).is_empty());
+        assert_eq!(config.arguments("x", "key", None), ["--json", "x", "key"]);
         Ok(())
     }
 

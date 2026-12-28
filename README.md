@@ -96,6 +96,15 @@ limit (`max_concurrent_runs`) to 8. On restart the feeder automatically
 upgrades legacy single-job state. Lowering the limit leaves existing jobs
 running and pauses intake until the active count falls below the new limit.
 
+`balance_gpus = true` in the deployment assigns new inventory jobs to the
+less represented primary GPU. With eight new jobs, four write on the 5090
+and four on the 3090. Review uses the opposite GPU. `status` shows the
+saved assignment, not measured utilization. Existing jobs keep their sealed
+workflow and count as 5090 primaries if they predate this setting. The
+default is off for custom workflows. When enabled, the launch command must
+include one standalone `{workflow}` and leave the `gpu_pair` input to the
+feeder. Build and proof stages do not necessarily use either GPU.
+
 All jobs share one catalog. If a new base requires a catalog rebuild, the
 feeder defers intake until all active jobs finish before rebuilding it.
 

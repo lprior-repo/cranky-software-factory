@@ -1,6 +1,6 @@
 use crate::{
     config::Config,
-    core::{catalog, Bead, Blocked, Catalog, Stage, State},
+    core::{catalog, Bead, Blocked, Catalog, Current, Stage, State},
 };
 use serde_json::Value;
 use std::{
@@ -583,9 +583,11 @@ impl World<'_> {
             .find(|r| r.key == key))
     }
 
-    pub fn launch(&self, id: &str, base: &str, key: &str) -> Result<String, String> {
-        self.rebase(base)?;
-        let args = self.0.arguments(id, key);
+    pub fn launch(&self, current: &Current) -> Result<String, String> {
+        self.rebase(&current.base)?;
+        let args = self
+            .0
+            .arguments(&current.id, &current.key, current.gpu_pair);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = self.fabro(&args)?.good("fabro run")?;
         text(&json(&out, "fabro run")?, "/run_id")
