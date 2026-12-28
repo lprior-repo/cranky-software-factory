@@ -24,7 +24,7 @@ enabled = false
 enabled = false
 
 [server.scheduler]
-max_concurrent_runs = 2
+max_concurrent_runs = 8
 
 [cli.target]
 type = "http"

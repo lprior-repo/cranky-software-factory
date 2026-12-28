@@ -1,5 +1,5 @@
 [Unit]
-Description=Feeds AWS inventory work to the software factory, one item at a time
+Description=Dispatches AWS inventory tasks and watches parallel Fabro runs
 Wants=network-online.target fabro.service
 After=network-online.target fabro.service
 

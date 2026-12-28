@@ -84,9 +84,20 @@ vote from each reviewer. A failed reviewer can block but never approve. The AWS
 workflow also uses `csf-contract brief` to check the tracker response and seal
 the matching issue and base commit.
 
-`csf-feed once` exits after one item. Use `csf-feed run` under the user
-service to keep picking work, one item at a time. The service uses
-`~/.local/share/csf/feeder.toml`, not the interactive configuration.
+`csf-feed run` takes one eligible task at a time through selection, claim and
+launch, then watches the detached Fabro runs in parallel. It skips tasks
+claimed by others, even when slots are free. `csf-feed once` finishes one
+existing job or, if idle, takes one eligible task and finishes it, then exits.
+
+The service uses `~/.local/share/csf/feeder.toml`, not the interactive
+configuration. `max_parallel` accepts integers from 1 through 8 and defaults
+to 1. The deployment templates set both this limit and Fabro's scheduler
+limit (`max_concurrent_runs`) to 8. On restart the feeder automatically
+upgrades legacy single-job state. Lowering the limit leaves existing jobs
+running and pauses intake until the active count falls below the new limit.
+
+All jobs share one catalog. If a new base requires a catalog rebuild, the
+feeder defers intake until all active jobs finish before rebuilding it.
 
 Set `tracker` to an independent Git workspace with the authoritative Beads
 queue. The default is `~/.local/share/csf/live-tracker`. Do not point it at
@@ -110,21 +121,21 @@ csf-feed --config ~/.local/share/csf/feeder.toml status
 
 ### Leaving the feeder unattended
 
-`status` shows the current item and the age of the last queue scan. Use `plan`
+`status` shows active jobs and the age of the last queue scan. Use `plan`
 with the same `--config` for a fresh, read-only list of eligible items. Count
 those items, not the `unblocks` numbers. Those count downstream dependencies,
 including indirect ones that may still have other blockers. The feeder keeps
 successful results on local `factory/*` branches for review. It does not close
 their tickets or automatically make dependent work ready.
 
-The shipped configuration checks an active run every 30 seconds and polls an
+The shipped configuration checks active runs every 30 seconds and polls an
 empty queue every 60 seconds. An active service can also be waiting for a
 tracker. Check `journalctl --user -u csf-feed.service` for the reason. Before
 logging out, check `loginctl show-user "$USER" -p Linger` for `Linger=yes`.
 
 Stopping a separate status watcher leaves both Fabro and the feeder running.
 To pause **new claims** instead, create `~/.local/state/csf-feed/stop`. The
-current job continues. Remove the stop file to resume. Restart the feeder
+active jobs continue. Remove the stop file to resume. Restart the feeder
 after editing its configuration.
 
 ## Checking changes with Titania

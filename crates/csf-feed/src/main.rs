@@ -9,10 +9,10 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: csf-feed [--config FILE] <command>
 
-  run      feed the factory forever, one item at a time
-  once     carry one item to its end, then stop
+  run      dispatch eligible tasks and watch up to max_parallel runs
+  once     finish one existing job or take one if idle, then stop
   plan     show what would be picked now, changing nothing
-  status   show the current item, the last results and what waits
+  status   show active jobs, the last results and what waits
 
 Settings come from FILE or ~/.config/csf-feed.toml, and all are optional.
 Create a file named `stop` in the state directory to take no new work.";

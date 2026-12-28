@@ -27,6 +27,7 @@ pub struct Config {
     pub start: Vec<String>,
     pub first: Vec<String>,
     pub tries: usize,
+    pub max_parallel: usize,
     pub poll_seconds: u64,
     pub watch_seconds: u64,
     pub min_free_gb: u64,
@@ -69,6 +70,7 @@ impl Default for Config {
             start: start.split(' ').map(str::to_owned).collect(),
             first: Vec::new(),
             tries: 2,
+            max_parallel: 1,
             poll_seconds: 300,
             watch_seconds: 60,
             min_free_gb: 100,
@@ -163,6 +165,9 @@ impl Config {
     }
 
     fn check(&self) -> Result<(), String> {
+        if !(1..=8).contains(&self.max_parallel) {
+            return Err("max_parallel must be between 1 and 8".to_owned());
+        }
         let (base, tracker) = (real(&self.base), real(&self.tracker));
         let paths = [
             &self.base,
@@ -211,6 +216,25 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn max_parallel_defaults_to_one_and_accepts_only_one_through_eight() -> Result<(), String> {
+        let parse = |text: &str| Config::parse(text, Path::new("/nowhere/home"));
+        assert_eq!(parse("")?.max_parallel, 1);
+        for limit in 1..=8 {
+            assert_eq!(
+                parse(&format!("max_parallel = {limit}"))?.max_parallel,
+                limit
+            );
+        }
+        for invalid in ["-1", "0", "9", "1.5", "'2'"] {
+            assert!(
+                parse(&format!("max_parallel = {invalid}")).is_err(),
+                "{invalid}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn defaults_expand_and_bad_settings_are_refused() {
