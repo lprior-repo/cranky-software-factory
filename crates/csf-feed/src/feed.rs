@@ -346,9 +346,6 @@ impl<'a> Feed<'a> {
             return self.save("base changed during scan, will look again");
         }
         if self.world.catalog(&base)? != Catalog::Fresh {
-            if self.state.current.is_some() {
-                return self.save("catalog changed, draining active jobs before rebuilding");
-            }
             self.save(format!("rebuilding the catalog for {base}"))?;
             self.world.build_catalog(&base)?;
             self.save("catalog rebuilt")?;
