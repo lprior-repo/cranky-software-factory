@@ -4,8 +4,8 @@ digraph VerifiedSlice {
         rankdir=LR,
         default_fidelity="compact",
         stall_timeout="6h",
-        loop_restart_signature_limit=100,
-        max_node_visits=60,
+        loop_restart_signature_limit=4,
+        max_node_visits=12,
         model_stylesheet="
             {% if inputs.gpu_pair | default('normal') == 'reverse' %}
             *       { provider: gpu3090; model: glimmer-3090; reasoning_effort: high; }
@@ -53,18 +53,18 @@ echo '{\"context_updates\":{\"base_tree\":\"'\"$(git rev-parse 'HEAD^{tree}')\"'
 
     write_spec [
         label="Write TLA+ and Veil Spec",
-        timeout="6h",
+        timeout="4h",
         max_retries=1,
-        max_visits=40,
+        max_visits=3,
         prompt="@prompts/spec.md"
     ]
 
     spec_gate [
         label="csf spec",
         shape=parallelogram,
-        timeout="6h",
+        timeout="1h",
         max_retries=0,
-        max_visits=20,
+        max_visits=3,
         stdin_source="context.base_tree",
         output_schema="routing",
         script="set -eu
@@ -83,9 +83,9 @@ echo '{\"context_updates\":{\"spec_verdict\":\"pending\",\"spec_tree\":\"'\"$TRE
 
     fix_spec [
         label="Fix Spec",
-        timeout="6h",
+        timeout="4h",
         max_retries=1,
-        max_visits=60,
+        max_visits=3,
         prompt="@prompts/fix-spec.md"
     ]
 
@@ -93,9 +93,9 @@ echo '{\"context_updates\":{\"spec_verdict\":\"pending\",\"spec_tree\":\"'\"$TRE
         label="Independent Spec Review",
         class="review",
         fidelity="truncate",
-        timeout="4h",
+        timeout="2h",
         max_retries=2,
-        max_visits=60,
+        max_visits=3,
         output_schema="routing",
         output_retries=3,
         prompt="@prompts/review-spec.md"
@@ -128,18 +128,18 @@ echo \"restored $TREE\""
 
     implement [
         label="Implement Core and Proofs",
-        timeout="8h",
+        timeout="4h",
         max_retries=1,
-        max_visits=40,
+        max_visits=3,
         prompt="@prompts/implement.md"
     ]
 
     verify [
         label="csf verify",
         shape=parallelogram,
-        timeout="14h",
+        timeout="4h",
         max_retries=0,
-        max_visits=30,
+        max_visits=4,
         stdin_source="context.spec_tree",
         output_schema="routing",
         script="set -eu
@@ -151,6 +151,8 @@ git diff --cached --exit-code --stat \"$SPEC\" -- . \":(exclude)slices/$S\" ':(e
   echo \"SEAL BROKEN: only slices/$S/ may change. Restore with: git checkout $SPEC -- PATH (git rm files you added).\"; exit 1; }
 git diff --cached --exit-code --stat \"$SPEC\" -- \"slices/$S/slice.md\" \"slices/$S/tla\" \"slices/$S/veil\" \":(exclude,glob)slices/$S/tla/**/*_TTrace_*\" || {
   echo \"SEAL BROKEN: the specification is frozen. Restore with: git checkout $SPEC -- PATH (git rm files you added).\"; exit 1; }
+changed=$(git diff --cached --name-only \"$SPEC\" -- \"slices/$S\" ':(exclude)Cargo.lock' | wc -l)
+test \"$changed\" -le 10 || { echo \"FILE CAP: $changed files changed in slices/$S, over the per-repair cap of 10. Make the smallest correct subset and report the rest as a blocker.\"; exit 1; }
 TREE=$(git write-tree)
 csf verify \"$S\" 2>&1
 echo '{\"context_updates\":{\"verified_tree\":\"'\"$TREE\"'\"}}'"
@@ -158,19 +160,19 @@ echo '{\"context_updates\":{\"verified_tree\":\"'\"$TREE\"'\"}}'"
 
     fix [
         label="Fix",
-        timeout="8h",
+        timeout="4h",
         max_retries=1,
-        max_visits=60,
+        max_visits=4,
         prompt="@prompts/fix.md"
     ]
 
-    reviews [label="Review", shape=component, max_parallel=2, max_visits=60]
+    reviews [label="Review", shape=component, max_parallel=2, max_visits=3]
 
     red_team [
         label="Red Team",
         class="review",
         fidelity="truncate",
-        timeout="4h",
+        timeout="1h",
         max_retries=2,
         output_schema="routing",
         output_retries=3,
@@ -181,7 +183,7 @@ echo '{\"context_updates\":{\"verified_tree\":\"'\"$TREE\"'\"}}'"
         label="Judge",
         class="review",
         fidelity="truncate",
-        timeout="4h",
+        timeout="1h",
         max_retries=2,
         output_schema="routing",
         output_retries=3,
@@ -218,9 +220,9 @@ echo \"restored $TREE\""
     certify [
         label="csf certify",
         shape=parallelogram,
-        timeout="15h",
+        timeout="4h",
         max_retries=0,
-        max_visits=6,
+        max_visits=3,
         goal_gate=true,
         retry_target="fix",
         stdin_source="context.verified_tree",
