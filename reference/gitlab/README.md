@@ -34,9 +34,12 @@ coverage. Discard the copy rather than disabling the gate.
 
 The example repository has `reference/gitlab/.gitlab-ci.yml` copied to
 `.gitlab-ci.yml` at the root. To use it in another copy of the factory, copy
-the file there first. The job needs a Linux runner supporting container images.
-It runs the same command on branches and merge requests, suppresses duplicate
-branch pipelines for open merge requests and retains gate logs for seven days.
+the file there first. Two jobs can run in parallel on Linux container runners.
+`holds-check` runs the same command as above and retains gate logs for seven
+days. `factory-native` tests the Rust binaries and exercises the stage guard
+against a disposable Git repository. Both cache locked dependency downloads
+under separate keys, not binaries or past verdicts. Branch pipelines are
+suppressed when the same push already triggers a merge request pipeline.
 `FACTORY_REVISION` in the example identifies the upstream snapshot.
 
 ## Fabro without a model

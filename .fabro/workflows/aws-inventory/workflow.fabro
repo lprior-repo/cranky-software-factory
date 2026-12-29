@@ -144,7 +144,7 @@ echo \"restored $2\""
         stdin_source="context.spec_seal",
         script="set -eu
 set -- $(cat)
-CSF_BASE=$1 csf repo freeze {{ inputs.bead }} 2>&1"
+CSF_REPO_STAGE=freeze CSF_BASE=$1 csf repo freeze {{ inputs.bead }} 2>&1"
     ]
 
     implement [
@@ -176,7 +176,7 @@ if remarks '*.rs' '^[+](.*[[:space:];{}(),])?(//|/[*])' || remarks '*.toml' '^[+
   echo 'COMMENTS: this repository allows none. Remove the lines above.'; exit 1; fi
 TREE=$(git write-tree)
 csf-contract integrity \"$BASE\" \"$TREE\" 2>&1
-CSF_BASE=$BASE VERUS_BIN={{ inputs.verus }} csf repo verify \"$ID\" 2>&1
+CSF_REPO_STAGE=verify CSF_BASE=$BASE VERUS_BIN={{ inputs.verus }} csf repo verify \"$ID\" 2>&1
 echo '{\"context_updates\":{\"verified_seal\":\"'\"$BASE $TREE\"'\"}}'"
     ]
 
@@ -252,7 +252,7 @@ set -- $(cat)
 git add -A
 test \"$(git write-tree)\" = \"$2\" || { echo 'the reviewed tree changed'; exit 1; }
 csf-contract integrity \"$1\" \"$2\" 2>&1
-CSF_BASE=$1 VERUS_BIN={{ inputs.verus }} csf repo certify {{ inputs.bead }} 2>&1"
+CSF_REPO_STAGE=certify CSF_BASE=$1 VERUS_BIN={{ inputs.verus }} csf repo certify {{ inputs.bead }} 2>&1"
     ]
 
     wait_write_spec  [label="Wait for GPU", shape=insulator, duration="5m"]

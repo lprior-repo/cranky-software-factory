@@ -5,22 +5,36 @@ workflow:
       when: never
     - if: '$CI_COMMIT_BRANCH'
 
-holds-check:
+variables:
+  CARGO_HOME: "$CI_PROJECT_DIR/.cargo-ci"
+  CARGO_BUILD_JOBS: "2"
+  RUST_TEST_THREADS: "2"
+
+default:
   image: rust:1-bookworm
   interruptible: true
-  timeout: 40m
-  variables:
-    CARGO_HOME: "$CI_PROJECT_DIR/.cargo-ci"
-    CARGO_BUILD_JOBS: "2"
-    RUST_TEST_THREADS: "2"
   cache:
     key:
+      prefix: "$CI_JOB_NAME"
       files:
         - Cargo.lock
         - reference/holds/Cargo.lock
     paths:
       - .cargo-ci/registry/index/
       - .cargo-ci/registry/cache/
+
+factory-native:
+  stage: test
+  timeout: 40m
+  script:
+    - if ! command -v pgrep >/dev/null; then apt-get update && apt-get install -y --no-install-recommends procps; fi
+    - cargo fetch --locked
+    - cargo test --locked --offline --workspace --bins
+    - cargo test --locked --offline -p csf --test defects workflow_reserves_expensive_gates_and_stops_at_a_broken_seal -- --exact
+
+holds-check:
+  stage: test
+  timeout: 40m
   script:
     - rustup component add rustfmt
     - sh .fabro/workflows/holds-check/check.sh

@@ -120,7 +120,7 @@ pub(super) fn staged(
         let argv: Vec<_> = args.iter().map(String::as_str).collect();
         c.exec(log, &c.root, remaining, &argv)
     };
-    let mut listing = mutation_command(&packages, diff, &root, "1");
+    let mut listing = mutation_command(&packages, diff, &root, 1, None);
     listing.push("--list".to_owned());
     let listed = run("mutants-list", listing)?;
     succeeded(&listed, "listing mutations")?;
@@ -137,8 +137,7 @@ pub(super) fn staged(
     let jobs = std::thread::available_parallelism()
         .map_or(1, |n| n.get().div_ceil(8))
         .min(4);
-    let jobs = super::cap_jobs(jobs, ceiling);
-    let mut args = mutation_command(&packages, diff, &focus, &jobs.to_string());
+    let mut args = mutation_command(&packages, diff, &focus, jobs, ceiling);
     args.extend(["--baseline", "run", "--cargo-arg=--lib"].map(str::to_owned));
     args.push(format!("--cargo-arg=--test={}", c.id));
     println!(
@@ -155,8 +154,7 @@ pub(super) fn staged(
             "  .. {caught} caught, checking all {} remaining mutants with the full package",
             rest.len()
         );
-        let jobs = super::cap_jobs(2, ceiling);
-        let mut args = mutation_command(&packages, diff, &full, &jobs.to_string());
+        let mut args = mutation_command(&packages, diff, &full, 2, ceiling);
         args.extend(["--baseline", "skip"].map(str::to_owned));
         for name in &rest {
             args.extend(["--re".to_owned(), exact(name)]);

@@ -14,7 +14,8 @@
 ## Tools
 
 - Stay in the current stage. During specification work run only the model checks; do not start Rust builds or mutation tests. During implementation and repair use focused tests first. Reuse a completed diagnostic on unchanged inputs instead of starting the same diagnostic twice. Never reuse evidence in place of the workflow's verify or certify stages.
-- `. .csf/env && csf repo gate {{ inputs.bead }} NAME...` runs single gates: `scope shortcuts lint test veil tla flux verus kani linked mutants`. After approval, `locked` checks the frozen specification without replacing it. Full tool output is in `.csf/logs/{{ inputs.bead }}/`. Read the log before you change anything.
+- `. .csf/env && csf repo gate {{ inputs.bead }} NAME...` runs diagnostic gates: `scope shortcuts lint veil tla flux verus kani linked`. After approval, `locked` checks the frozen specification without replacing it. Full tool output is in `.csf/logs/{{ inputs.bead }}/`. Read the log before you change anything.
+- The workflow owns freeze, full package tests, mutation sweeps, verify and certify. Do not launch them from an agent, override stage or concurrency settings, or retry a stage rejection. Run only targeted tests with `cargo test --locked -p PACKAGE --test TARGET` or a specific test filter.
 - The toolchain is Rust 1.100, edition 2024. Build one package at a time with `cargo ... --locked -p PACKAGE`. The workspace is large.
 - Your shell kills a command after 10 minutes at most, and after 10 seconds unless you pass `timeout_ms`. Always pass `timeout_ms`.
 - For long commands, record the job's PID and use a separate output file per attempt. For example:

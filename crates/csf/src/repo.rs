@@ -904,12 +904,19 @@ fn mutants_argv(
     output: &str,
     ceiling: Option<usize>,
 ) -> Vec<String> {
-    let mut argv = mutation_command(packages, diff, output, &mutant_jobs(ceiling));
+    let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let mut argv = mutation_command(packages, diff, output, (cpus / 4).max(2), ceiling);
     argv.extend(["--baseline", "skip", "--", "--locked"].map(str::to_owned));
     argv
 }
 
-fn mutation_command(packages: &[String], diff: &str, output: &str, jobs: &str) -> Vec<String> {
+fn mutation_command(
+    packages: &[String],
+    diff: &str,
+    output: &str,
+    requested: usize,
+    ceiling: Option<usize>,
+) -> Vec<String> {
     let mut argv: Vec<String> = ["cargo", "mutants", "--in-diff", diff]
         .into_iter()
         .map(str::to_owned)
@@ -918,6 +925,20 @@ fn mutation_command(packages: &[String], diff: &str, output: &str, jobs: &str) -
         argv.push("-p".to_owned());
         argv.push(package.clone());
     }
+    let jobs = cap_jobs(requested, ceiling);
+    let jobs = if ceiling.is_some() {
+        crate::pressure::mutation_jobs(jobs)
+    } else {
+        jobs
+    };
+    if ceiling.is_some() {
+        let tasks = std::thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .min(jobs * 2);
+        println!("  .. mutation budget: {jobs} workers, {tasks} Cargo jobserver tasks");
+        argv.extend(["--jobserver-tasks".to_owned(), tasks.to_string()]);
+    }
+    let jobs = jobs.to_string();
     let fixed = [
         "--output",
         output,
@@ -925,7 +946,7 @@ fn mutation_command(packages: &[String], diff: &str, output: &str, jobs: &str) -
         "never",
         "--no-shuffle",
         "--jobs",
-        jobs,
+        &jobs,
         r#"--cargo-arg=--config=build.build-dir="target""#,
         "--exclude",
         "**/tests.rs",
@@ -968,11 +989,6 @@ fn mutant_jobs_ceiling() -> Result<Option<usize>, String> {
 
 fn cap_jobs(jobs: usize, ceiling: Option<usize>) -> usize {
     ceiling.map_or(jobs, |ceiling| jobs.min(ceiling))
-}
-
-fn mutant_jobs(ceiling: Option<usize>) -> String {
-    let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
-    cap_jobs((cpus / 4).max(2), ceiling).to_string()
 }
 
 fn specification(c: &Change) -> Result<Vec<PathBuf>, String> {
@@ -1258,5 +1274,11 @@ mod tests {
         assert_eq!(cap_jobs(2, Some(1)), 1);
         let args = mutants_argv(&["fixture".to_owned()], "diff", "output", Some(1));
         assert!(args.windows(2).any(|pair| pair == ["--jobs", "1"]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--jobserver-tasks", "2"] || pair == ["--jobserver-tasks", "1"]));
+        assert!(!mutants_argv(&[], "diff", "output", None)
+            .iter()
+            .any(|arg| arg == "--jobserver-tasks"));
     }
 }

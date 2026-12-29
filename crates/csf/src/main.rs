@@ -5,6 +5,7 @@ mod lean;
 mod lock;
 mod new;
 mod parse;
+mod pressure;
 mod proc;
 mod repo;
 mod rules;
@@ -71,6 +72,15 @@ const LOCKED: Gate<Slice> = Gate {
 };
 
 fn run<T>(name: &str, subject: &T, chosen: &[&Gate<T>]) -> Result<(), String> {
+    evaluate(name, subject, chosen, false)
+}
+
+fn evaluate<T>(
+    name: &str,
+    subject: &T,
+    chosen: &[&Gate<T>],
+    stop_on_failure: bool,
+) -> Result<(), String> {
     let mut failed = Vec::new();
     for gate in chosen {
         let started = Instant::now();
@@ -81,6 +91,9 @@ fn run<T>(name: &str, subject: &T, chosen: &[&Gate<T>]) -> Result<(), String> {
             Err(why) => {
                 println!("FAIL {:<9} {seconds:>6.1}s  {why}", gate.name);
                 failed.push(gate.name);
+                if stop_on_failure {
+                    break;
+                }
             }
         }
     }
@@ -92,7 +105,28 @@ fn run<T>(name: &str, subject: &T, chosen: &[&Gate<T>]) -> Result<(), String> {
     }
 }
 
+fn check_stage(stage: &str, args: &[&str]) -> Result<(), String> {
+    let permitted = match (stage, args) {
+        ("diagnostic", ["repo", "spec", _]) => true,
+        ("diagnostic", ["repo", "gate", _, gates @ ..]) => {
+            gates.iter().all(|g| !matches!(*g, "test" | "mutants"))
+        }
+        ("freeze" | "verify" | "certify", ["repo", action, _]) => stage == *action,
+        _ => false,
+    };
+    if permitted {
+        Ok(())
+    } else {
+        Err(format!("REJECTED: CSF_REPO_STAGE={stage} does not permit this command; use targeted tests and leave full gates to the workflow"))
+    }
+}
+
 fn dispatch(args: &[&str]) -> Result<(), String> {
+    if args.first() == Some(&"repo") {
+        if let Some(stage) = std::env::var_os("CSF_REPO_STAGE") {
+            check_stage(stage.to_str().ok_or("invalid CSF_REPO_STAGE")?, args)?;
+        }
+    }
     match args {
         ["list"] => {
             for gate in [&LOCKED].into_iter().chain(&GATES).chain([&FUZZ]) {
@@ -142,17 +176,19 @@ fn dispatch(args: &[&str]) -> Result<(), String> {
 fn repository(action: &str, id: &str) -> Result<(), String> {
     let change = Change::open(id)?;
     let exact = || repo::GATES.iter();
+    let sealed = std::env::var_os("CSF_REPO_STAGE").is_some();
     match action {
         "spec" => run(id, &change, &repo::SPEC.iter().collect::<Vec<_>>()),
         "freeze" => repo::freeze(&change).map(|done| println!("{done}")),
-        "verify" => run(id, &change, &exact().collect::<Vec<_>>()),
-        "certify" => run(
+        "verify" => evaluate(id, &change, &exact().collect::<Vec<_>>(), sealed),
+        "certify" => evaluate(
             id,
             &change,
             &[&repo::LOCKED]
                 .into_iter()
                 .chain(exact())
                 .collect::<Vec<_>>(),
+            sealed,
         ),
         _ => Err(USAGE.to_owned()),
     }

@@ -811,6 +811,47 @@ fn proof_gates_reject_their_defects() -> Checked {
 }
 
 #[test]
+fn workflow_reserves_expensive_gates_and_stops_at_a_broken_seal() -> Checked {
+    let bench = repo_bench("repo-stage")?;
+    let check = |stage: &str, args: &[&str]| {
+        output(
+            bench
+                .command(args)
+                .env("CSF_BASE", "HEAD")
+                .env("CSF_REPO_STAGE", stage),
+        )
+    };
+    for args in [
+        &["repo", "freeze", "holds"][..],
+        &["repo", "verify", "holds"],
+        &["repo", "certify", "holds"],
+        &["repo", "gate", "holds", "shortcuts", "test"],
+        &["repo", "gate", "holds", "mutants"],
+    ] {
+        let result = check("diagnostic", args)?;
+        assert!(!result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("CSF_REPO_STAGE"));
+        assert!(result.stdout.is_empty());
+    }
+    let good = check("diagnostic", &["repo", "gate", "holds", "shortcuts"])?;
+    assert!(good.status.success(), "{good:?}");
+    let rejected = check("certify", &["repo", "certify", "holds"])?;
+    assert!(!rejected.status.success());
+    assert!(stdout(&rejected).contains("FAIL locked"), "{rejected:?}");
+    assert!(!stdout(&rejected).contains("scope"));
+    let workflow = include_str!("../../../.fabro/workflows/aws-inventory/workflow.fabro");
+    let settings = include_str!("../../../.fabro/workflows/aws-inventory/workflow.toml");
+    assert!(settings.contains("CSF_REPO_STAGE = \"diagnostic\""));
+    for stage in ["freeze", "verify", "certify"] {
+        assert!(workflow
+            .lines()
+            .any(|line| line.starts_with(&format!("CSF_REPO_STAGE={stage} "))
+                && line.contains(&format!(" csf repo {stage} "))));
+    }
+    Ok(())
+}
+
+#[test]
 fn repo_shortcuts_reject_panics_hidden_in_helpers() -> Checked {
     let bench = repo_bench("repo-panic")?;
     let check = || {

@@ -49,15 +49,32 @@ For independent `verified-slice` runs, alternate `-I gpu_pair=normal` and
 `-I gpu_pair=reverse` to swap the primary and review GPUs. The inventory
 feeder balances the pair automatically when configured for both cards.
 
-The inventory workflow sets `CSF_MUTANT_JOBS=2` per campaign and
-`RUST_TEST_THREADS=2` per test binary. The former caps ordinary, focused and
-fallback `csf repo` mutation jobs; it never increases the automatic count.
-Outside the workflow, leave it unset for automatic sizing or set it to an
-integer from 1 through 8. Explicit test thread flags still take precedence.
-Install the matching runner with `cargo install --locked --path crates/csf`.
-Existing runs keep their workflow settings. Compare completed tickets and
-compiler wait times before increasing either limit. Verification and
-certification each run fresh gates on the sealed candidate.
+The inventory workflow sets `CARGO_BUILD_JOBS=4`, `RUST_TEST_THREADS=2` and
+`CSF_MUTANT_JOBS=2`. With a mutation ceiling (1 through 8), each ordinary,
+focused or fallback pass checks Linux pressure before starting. At 10% full
+I/O stalls, 40% CPU stalls, 1% full memory stalls over 60 seconds, or above
+90% of a finite cgroup memory limit, it uses one worker. Moderate pressure
+caps it at two. Missing readings do not raise or lower the requested budget.
+The Cargo jobserver gets at most two tasks per worker, capped at available
+CPUs. Use a cargo-mutants release supporting `--jobserver-tasks`. Leave the
+ceiling unset outside the workflow to use ordinary automatic sizing.
+
+`CARGO_TUNE_POOL=factory` opts into a separate leased build directory per
+workspace on hosts with a matching Cargo launcher. Stock Cargo ignores this
+setting. Reuse compiler intermediates, never test results. Do not point
+mutation workers or separate workspaces at a common writable target.
+
+Inventory agents use `CSF_REPO_STAGE=diagnostic`. The runner reserves freeze,
+full package tests, mutation, verification and certification for the workflow.
+This prevents accidental duplicate gate runs, not direct shell commands.
+Managed verify and certify stop on the first failed gate. They never accept a
+partial run or reuse a prior verdict. Install the matching runner with
+`cargo install --locked --path crates/csf`. Existing runs keep their settings.
+
+Use `csf-feed --config FILE throughput` for a read-only snapshot of slots,
+GPU assignments, queue age and 1/6/24-hour ticket rates. A kept ticket has a
+retained branch, not necessarily a merge. Failed and withdrawn attempts are
+separate. Check the scan age and retained history before comparing rates.
 
 ## What each gate proves
 
