@@ -6,6 +6,7 @@ fn window(records: &[Record], now: u64, hours: u32) -> String {
     let mut kept = BTreeSet::new();
     let mut failed = 0;
     let mut withdrawn = 0;
+    let mut needs_human = 0;
     for record in records.iter().filter(|r| (start..=now).contains(&r.at)) {
         match &record.end {
             End::Kept { .. } => {
@@ -13,11 +14,12 @@ fn window(records: &[Record], now: u64, hours: u32) -> String {
             }
             End::Failed { .. } => failed += 1,
             End::Withdrawn { .. } => withdrawn += 1,
+            End::NeedsHuman { .. } => needs_human += 1,
         }
     }
     let tickets = kept.len();
     let rate = tickets as f64 / f64::from(hours);
-    format!("{hours}h  kept={tickets} failed={failed} withdrawn={withdrawn} kept tickets/hour={rate:.2}")
+    format!("{hours}h  kept={tickets} failed={failed} withdrawn={withdrawn} needs-human={needs_human} kept tickets/hour={rate:.2}")
 }
 
 pub fn report(state: &State, cap: usize, now: u64) -> String {
@@ -38,7 +40,7 @@ pub fn report(state: &State, cap: usize, now: u64) -> String {
     let mut lines = vec![
         format!("active={}/{cap} queue={} scan age={age}", state.active().count(), state.scan.waiting.len()),
         format!("GPU normal (5090 primary, 3090 review)={normal} reverse (3090 primary, 5090 review)={reverse} unspecified={unspecified}"),
-        "Kept counts distinct ticket IDs per window. Failed and withdrawn count attempts.".to_owned(),
+        "Kept counts distinct ticket IDs per window. Failed, withdrawn and needs-human count attempts.".to_owned(),
     ];
     lines.extend([1, 6, 24].map(|hours| window(&state.records, now, hours)));
     if state.records.is_empty() {
@@ -100,6 +102,12 @@ mod tests {
             },
             ..ticket.clone()
         };
+        let human = Record {
+            end: End::NeedsHuman {
+                reason: String::new(),
+            },
+            ..ticket.clone()
+        };
         let records = [
             ticket.clone(),
             ticket,
@@ -107,14 +115,16 @@ mod tests {
             failed,
             withdrawn.clone(),
             withdrawn,
+            human.clone(),
+            human,
         ];
         assert_eq!(
             window(&records, 22000, 6),
-            "6h  kept=0 failed=0 withdrawn=0 kept tickets/hour=0.00"
+            "6h  kept=0 failed=0 withdrawn=0 needs-human=0 kept tickets/hour=0.00"
         );
         assert_eq!(
             window(&records, 21600, 6),
-            "6h  kept=1 failed=2 withdrawn=2 kept tickets/hour=0.17"
+            "6h  kept=1 failed=2 withdrawn=2 needs-human=2 kept tickets/hour=0.17"
         );
     }
 

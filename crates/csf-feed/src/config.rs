@@ -35,6 +35,7 @@ pub struct Config {
     pub balance_gpus: bool,
     pub poll_seconds: u64,
     pub watch_seconds: u64,
+    pub max_run_seconds: u64,
     pub min_free_gb: u64,
     pub disks: Vec<PathBuf>,
 }
@@ -80,8 +81,9 @@ impl Default for Config {
             tries: 2,
             max_parallel: 1,
             balance_gpus: false,
-            poll_seconds: 300,
-            watch_seconds: 60,
+            poll_seconds: 60,
+            watch_seconds: 15,
+            max_run_seconds: 14400,
             min_free_gb: 100,
             disks: vec!["~/.local/share/csf".into(), "~/.fabro/storage".into()],
         }
@@ -307,8 +309,15 @@ impl Config {
         if self.actor.trim().is_empty() {
             return Err("actor is empty".to_owned());
         }
-        if self.watch_seconds == 0 || self.poll_seconds == 0 || self.tries == 0 {
-            return Err("tries, poll_seconds and watch_seconds must be positive".to_owned());
+        if self.watch_seconds == 0
+            || self.poll_seconds == 0
+            || self.tries == 0
+            || self.max_run_seconds == 0
+        {
+            return Err(
+                "tries, poll_seconds, watch_seconds and max_run_seconds must be positive"
+                    .to_owned(),
+            );
         }
         if let Some(arg) = self
             .arguments(&format!("{}x", self.prefix), "x", None)
@@ -374,6 +383,25 @@ mod tests {
     }
 
     #[test]
+    fn max_run_seconds_defaults_to_four_hours_and_must_be_positive() -> Result<(), String> {
+        let parse = |text: &str| Config::parse(text, Path::new("/nowhere/home"));
+        assert_eq!(parse("")?.max_run_seconds, 14400);
+        for limit in [1, 3600, 14400] {
+            assert_eq!(
+                parse(&format!("max_run_seconds = {limit}"))?.max_run_seconds,
+                limit
+            );
+        }
+        for invalid in ["-1", "0", "1.5", "'14400'"] {
+            assert!(
+                parse(&format!("max_run_seconds = {invalid}")).is_err(),
+                "{invalid}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn defaults_expand_and_bad_settings_are_refused() {
         let home = Path::new("/nowhere/home");
         let parse = |text: &str| Config::parse(text, home);
@@ -391,6 +419,7 @@ mod tests {
             "catalog = '~/.local/share/csf/live-tracker/catalog'",
             "actor = ''",
             "tries = 0",
+            "max_run_seconds = 0",
             "typo = 1",
         ] {
             assert!(parse(bad).is_err(), "{bad}");

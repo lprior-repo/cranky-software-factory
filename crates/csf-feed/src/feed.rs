@@ -1,8 +1,8 @@
 use crate::{
     config::Config,
     core::{
-        claimed, hold, progress, scan, Bead, Catalog, Claim, Current, End, Graph, Holder, Progress,
-        Record, Scan, Stage, State, View,
+        claimed, hold, overdue, progress, scan, Bead, Catalog, Claim, Current, End, Graph, Holder,
+        Progress, Record, Scan, Stage, State, View,
     },
     world::{replace, World},
 };
@@ -464,6 +464,20 @@ impl<'a> Feed<'a> {
                 };
             }
         };
+        if !run.terminal() && overdue(current.since, self.world.now(), self.config.max_run_seconds)
+        {
+            self.world.kill(&id)?;
+            let reason = format!("run exceeded {} seconds", self.config.max_run_seconds);
+            let message = format!("{} needs human review: {reason}", current.id);
+            return self.enter(
+                current,
+                Stage::Settling {
+                    run: Some(id),
+                    end: End::NeedsHuman { reason },
+                },
+                message,
+            );
+        }
         let mut note = match progress(&run.kind, &run.reason) {
             Progress::Failed(reason) => return self.fail(current, Some(id), reason),
             Progress::Succeeded => {
@@ -521,6 +535,9 @@ impl<'a> Feed<'a> {
             End::Kept { branch, .. } => format!("{} done, result on {branch}", current.id),
             End::Failed { reason } => format!("{} failed and released: {reason}", current.id),
             End::Withdrawn { reason } => format!("{} withdrawn: {reason}", current.id),
+            End::NeedsHuman { reason } => {
+                format!("{} needs human review: {reason}", current.id)
+            }
         };
         self.state.settle(Record {
             id: current.id,
