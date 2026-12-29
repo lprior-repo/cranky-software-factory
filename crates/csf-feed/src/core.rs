@@ -114,6 +114,9 @@ pub enum End {
     Withdrawn {
         reason: String,
     },
+    NeedsHuman {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,6 +271,10 @@ pub struct View<'a> {
     pub graph: &'a Graph,
 }
 
+pub(crate) fn overdue(since: u64, now: u64, max_run_seconds: u64) -> bool {
+    now.saturating_sub(since) >= max_run_seconds
+}
+
 fn plain(id: &str) -> bool {
     id.starts_with(|c: char| c.is_ascii_alphanumeric())
         && id.ends_with(|c: char| c.is_ascii_alphanumeric())
@@ -293,6 +300,9 @@ fn objection(bead: &Bead, view: &View) -> Option<String> {
         .iter()
         .filter(|r| r.id == bead.id && r.base == view.base && matches!(r.end, End::Failed { .. }))
         .count();
+    let needs_human = view.records.iter().find(|r| {
+        r.id == bead.id && r.base == view.base && matches!(r.end, End::NeedsHuman { .. })
+    });
     if !plain(&bead.id) || short.is_empty() {
         Some("unusable id".to_owned())
     } else if !KINDS.contains(&bead.kind.as_str()) {
@@ -303,6 +313,11 @@ fn objection(bead: &Bead, view: &View) -> Option<String> {
         Some("already held".to_owned())
     } else if let Some(name) = owner(short, view.owned) {
         Some(format!("owned by the campaign as {name}"))
+    } else if let Some(record) = needs_human {
+        match &record.end {
+            End::NeedsHuman { reason } => Some(format!("needs human review: {reason}")),
+            _ => unreachable!(),
+        }
     } else if view.kept.contains(short) {
         Some("result branch waits for review".to_owned())
     } else if failures >= view.tries {
@@ -485,6 +500,7 @@ pub fn report(state: &State, alive: bool, now: u64) -> String {
             } => format!("kept {commit} on {branch} {note}"),
             End::Failed { reason } => format!("failed: {reason}"),
             End::Withdrawn { reason } => format!("withdrawn: {reason}"),
+            End::NeedsHuman { reason } => format!("needs human review: {reason}"),
         };
         format!(
             "  {} {} ago, run {}: {}",
@@ -784,6 +800,51 @@ mod tests {
             stage: Stage::Claiming,
         });
         assert_eq!(state.next_pair(true), Some(GpuPair::Normal));
+    }
+
+    #[test]
+    fn overdue_is_exactly_the_elapsed_cap() {
+        assert!(overdue(100, 100 + 14400, 14400));
+        assert!(!overdue(100, 100 + 14399, 14400));
+        assert!(!overdue(200, 100, 14400));
+        assert!(overdue(100, 100 + 14401, 14400));
+        assert!(!overdue(0, 0, 14400));
+    }
+
+    #[test]
+    fn needs_human_blocks_an_item_until_the_base_moves() {
+        let ready = || vec![bead("p-a", "task", "t")];
+        let human = Record {
+            end: End::NeedsHuman {
+                reason: "run exceeded 14400 seconds".into(),
+            },
+            ..failed("p-a", "b1")
+        };
+        assert!(waiting(ready(), std::slice::from_ref(&human), &[], &[]).is_empty());
+        let stale = Record {
+            end: End::NeedsHuman {
+                reason: "run exceeded 14400 seconds".into(),
+            },
+            ..failed("p-a", "b0")
+        };
+        assert_eq!(waiting(ready(), &[stale], &[], &[]), ["p-a"]);
+        let view_records = [human.clone()];
+        let none = BTreeSet::new();
+        let graph = Graph::new(Vec::new());
+        let view = View {
+            base: "b1",
+            prefix: "p-",
+            tries: 2,
+            records: &view_records,
+            owned: &none,
+            kept: &none,
+            first: &[],
+            graph: &graph,
+        };
+        assert_eq!(
+            objection(&bead("p-a", "task", "t"), &view).as_deref(),
+            Some("needs human review: run exceeded 14400 seconds")
+        );
     }
 
     #[test]

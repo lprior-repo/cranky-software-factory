@@ -600,6 +600,12 @@ impl World<'_> {
             .map(drop)
     }
 
+    pub fn kill(&self, run: &str) -> Result<(), String> {
+        self.fabro(&["--json", "rm", "--force", run])?
+            .good("fabro rm")
+            .map(drop)
+    }
+
     pub fn inspect(&self, run: &str) -> Result<Run, String> {
         let list = json(
             &self
