@@ -760,6 +760,33 @@ mod tests {
     }
 
     #[test]
+    fn next_pair_alternates_with_no_history() {
+        let mut state = State::default();
+        assert_eq!(state.next_pair(false), None);
+        assert_eq!(state.next_pair(true), Some(GpuPair::Normal));
+        state.parallel.push(Current {
+            id: "a".into(),
+            title: "a".into(),
+            base: "b".into(),
+            key: "a".into(),
+            gpu_pair: Some(GpuPair::Normal),
+            since: 0,
+            stage: Stage::Claiming,
+        });
+        assert_eq!(state.next_pair(true), Some(GpuPair::Reverse));
+        state.parallel.push(Current {
+            id: "b".into(),
+            title: "b".into(),
+            base: "b".into(),
+            key: "b".into(),
+            gpu_pair: Some(GpuPair::Reverse),
+            since: 0,
+            stage: Stage::Claiming,
+        });
+        assert_eq!(state.next_pair(true), Some(GpuPair::Normal));
+    }
+
+    #[test]
     fn stop_and_low_disk_hold_new_work() {
         assert!(hold(true, 9, 1).is_some());
         assert!(hold(false, 1, 9).is_some());
