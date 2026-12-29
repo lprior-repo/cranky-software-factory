@@ -34,7 +34,7 @@ const USAGE: &str = "usage: csf <command> <slice> [gate...]
                           the same for a change to an existing repository,
                           compared with the commit in CSF_BASE
   repo gate ID NAME...    run the named gates on that change
-  CSF_REPO_PROFILE        full (default), or streamlined without tla/verus/mutants
+  CSF_REPO_PROFILE        full (default), streamlined, or remap (scoped reserve workflow only)
 
 SLICE names a directory below ./slices. Logs go to .csf/logs/SLICE/.";
 
@@ -160,6 +160,9 @@ fn dispatch(args: &[&str]) -> Result<(), String> {
         }
         ["repo", "gate", id, wanted @ ..] => {
             let change = Change::open(id)?;
+            if change.profile == repo::Profile::Remap {
+                return Err("remap requires the workflow's verify or certify stage".into());
+            }
             let find = |name: &&str| {
                 if !change.profile.includes(name) {
                     return Err(format!("{name} is not part of the streamlined profile"));
@@ -188,6 +191,27 @@ fn repository(action: &str, id: &str) -> Result<(), String> {
     let label = match change.profile {
         repo::Profile::Full => id.to_owned(),
         repo::Profile::Streamlined => format!("{id} [streamlined, not full certification]"),
+        repo::Profile::Remap => {
+            if !matches!(action, "verify" | "certify")
+                || std::env::var("CSF_REPO_STAGE").as_deref() != Ok(action)
+            {
+                return Err("remap requires the workflow's verify or certify stage".into());
+            }
+            let tests = if action == "certify" {
+                repo::GATES
+                    .iter()
+                    .find(|g| g.name == "test")
+                    .ok_or("missing test gate")?
+            } else {
+                &repo::FOCUSED
+            };
+            return evaluate(
+                &format!("{id} [offline remap {action}, not formal certification]"),
+                &change,
+                &exact().chain([tests]).collect::<Vec<_>>(),
+                true,
+            );
+        }
     };
     let sealed = std::env::var_os("CSF_REPO_STAGE").is_some();
     match action {

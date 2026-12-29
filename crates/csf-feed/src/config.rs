@@ -18,6 +18,7 @@ pub struct Config {
     pub campaign: PathBuf,
     pub state: PathBuf,
     pub workflow: PathBuf,
+    pub reserve_workflow: Option<PathBuf>,
     pub verus: PathBuf,
     pub reference: PathBuf,
     pub catalog: PathBuf,
@@ -48,6 +49,7 @@ impl Default for Config {
         Self {
             tracker: "~/.local/share/csf/live-tracker".into(),
             reserve_tracker: None,
+            reserve_workflow: None,
             reserve_prefix: "reserve-".into(),
             base: "~/.local/share/csf/aws-inventory-v2".into(),
             remote: "https://github.com/lprior-repo/aws-inventory-v2.git".into(),
@@ -127,6 +129,22 @@ impl Config {
             .map_or(id, std::convert::identity)
     }
 
+    fn workflow_for(&self, id: &str) -> &Path {
+        if let Some(path) = &self.reserve_workflow {
+            let short = self.short(id);
+            if self.is_reserve(id)
+                && short.strip_prefix("rv").is_some_and(|digits| {
+                    digits.len() == 4
+                        && digits.bytes().all(|byte| byte.is_ascii_digit())
+                        && ("0001"..="0400").contains(&digits)
+                })
+            {
+                return path;
+            }
+        }
+        &self.workflow
+    }
+
     pub fn arguments(&self, id: &str, key: &str, pair: Option<GpuPair>) -> Vec<String> {
         let tracker = if self.is_reserve(id) {
             let Ok(path) = self.tracker_for(id) else {
@@ -139,7 +157,7 @@ impl Config {
         let holes = [
             ("{id}", self.short(id).to_owned()),
             ("{key}", key.to_owned()),
-            ("{workflow}", self.workflow.display().to_string()),
+            ("{workflow}", self.workflow_for(id).display().to_string()),
             ("{tracker}", tracker.display().to_string()),
             ("{verus}", self.verus.display().to_string()),
             ("{reference}", self.reference.display().to_string()),
@@ -173,6 +191,7 @@ impl Config {
         [&self.workflow, &self.reference]
             .into_iter()
             .chain(self.required_verus())
+            .chain(&self.reserve_workflow)
             .find(|path| !path.exists())
             .map(|path| format!("{} does not exist", path.display()))
     }
@@ -204,6 +223,7 @@ impl Config {
         ]
         .into_iter()
         .chain(&mut config.reserve_tracker)
+        .chain(&mut config.reserve_workflow)
         .chain(&mut config.disks)
         {
             *path = expand(path, home);
@@ -218,6 +238,15 @@ impl Config {
     }
 
     fn check(&self) -> Result<(), String> {
+        if self.reserve_workflow.is_some() {
+            if self.reserve_tracker.is_none() {
+                return Err("reserve_workflow requires reserve_tracker".into());
+            }
+            let mut slots = self.start.iter().filter(|arg| arg.contains("{workflow}"));
+            if slots.next().map(String::as_str) != Some("{workflow}") || slots.next().is_some() {
+                return Err("reserve_workflow requires one standalone {workflow}".into());
+            }
+        }
         if self.balance_gpus
             && (self.start.iter().filter(|s| *s == "{workflow}").count() != 1
                 || self.start.iter().any(|s| s.contains("gpu_pair=")))
@@ -240,6 +269,7 @@ impl Config {
             .into_iter()
             .chain(self.required_verus())
             .chain(&self.reserve_tracker)
+            .chain(&self.reserve_workflow)
             .any(|p| !p.is_absolute())
         {
             return Err("paths must be absolute or start with ~/".to_owned());
@@ -364,6 +394,61 @@ mod tests {
             "typo = 1",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reserve_workflow_only_routes_exact_reserve_ids_in_range() -> Result<(), String> {
+        let home = Path::new("/nowhere/home");
+        let settings =
+            "reserve_tracker='~/backup'\nreserve_prefix='extra-'\nworkflow='/'\nreference='/'";
+        let default = Config::parse(settings, home)?;
+        assert!(default.reserve_workflow.is_none());
+        assert_eq!(default.workflow_for("extra-rv0001"), Path::new("/"));
+        let config = Config::parse(&format!("{settings}\nreserve_workflow='~/alternate'"), home)?;
+        assert_eq!(
+            config.missing().as_deref(),
+            Some("/nowhere/home/alternate does not exist")
+        );
+        let workflow = |id| config.arguments(id, "key", None).pop();
+        for id in ["extra-rv0001", "extra-rv0234", "extra-rv0400"] {
+            assert_eq!(
+                workflow(id).as_deref(),
+                Some("/nowhere/home/alternate"),
+                "{id}"
+            );
+        }
+        for id in [
+            "aws-inventory-v2-rv0001",
+            "rv0001",
+            "extra-rv0000",
+            "extra-rv0401",
+            "extra-rv001",
+            "extra-rv00001",
+            "extra-rv01a2",
+            "extra-rv+001",
+            "extra-rv0001x",
+            "extra-RV0001",
+        ] {
+            assert_eq!(workflow(id).as_deref(), Some("/"), "{id}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reserve_workflow_requires_absolute_path_tracker_and_one_standalone_slot() {
+        let parse = |text: &str| Config::parse(text, Path::new("/nowhere/home"));
+        assert!(parse("reserve_workflow='~/alternate'").is_err());
+        assert!(parse("reserve_tracker='~/backup'\nreserve_workflow='relative'").is_err());
+        let settings = "reserve_tracker='~/backup'\nreserve_workflow='~/alternate'";
+        for slots in [
+            "",
+            ", 'file={workflow}'",
+            ", '{workflow}', '{workflow}'",
+            ", '{workflow}', 'file={workflow}'",
+        ] {
+            let text = format!("{settings}\nstart=['{{id}}','{{key}}','{{tracker}}'{slots}]");
+            assert!(parse(&text).is_err(), "{text}");
         }
     }
 

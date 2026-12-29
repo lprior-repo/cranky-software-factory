@@ -254,6 +254,25 @@ To remove the reserve, pause intake, drain active jobs, remove the reserve
 settings and reload the feeder before resuming. A kept result is still a
 local branch for review, not a merged change or a closed ticket.
 
+### Small offline remaps
+
+For the separate `reserve-` tracker, opt in with this additional feeder setting:
+
+```toml
+reserve_workflow = "~/src/cranky-software-factory/.fabro/workflows/offline-remap/workflow.toml"
+```
+
+Only reserve IDs `rv0001` through `rv0400` use this workflow. It requires an
+offline remap title, production changes in catalog-tool's relations module and
+a new `tests/rvNNNN.rs` target. It rejects file deletions, unrelated paths,
+more than six files or more than 600 added lines. This is not formal certification.
+The workflow checks the sealed brief, scope, shortcuts, comments, formatting,
+Clippy, Titania and the ticket test before two independent reviews. The final
+stage checks the reviewed tree, repeats policy and lint checks and runs the
+whole catalog-tool package, requiring the ticket target to pass in that run.
+Use `plan` to check routing without claiming a ticket. Remove `reserve_workflow`
+and reload the feeder to restore default routing for future launches.
+
 ## Checking changes with Titania
 
 New AWS inventory Fabro runs require Linux `bwrap` and a trusted

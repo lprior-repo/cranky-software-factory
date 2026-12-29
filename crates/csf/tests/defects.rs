@@ -11,6 +11,8 @@ type Checked<T = ()> = Result<T, String>;
 mod batch;
 #[path = "defects/mutation.rs"]
 mod mutation;
+#[path = "defects/remap.rs"]
+mod remap;
 #[path = "defects/test_parallel.rs"]
 mod test_parallel;
 #[path = "defects/titania.rs"]

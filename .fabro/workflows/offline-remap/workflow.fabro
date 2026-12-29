@@ -1,0 +1,199 @@
+digraph OfflineRemap {
+    graph [
+        goal="Finish AWS inventory v2 item {{ inputs.bead }} (.csf/brief/{{ inputs.bead }}.md) as a bounded offline remap with integration tests, policy, independent reviews and package regression, not formal certification",
+        rankdir=LR,
+        default_fidelity="compact",
+        stall_timeout="6h",
+        loop_restart_signature_limit=6,
+        max_node_visits=8,
+        model_stylesheet="
+            {% if inputs.gpu_pair | default('normal') == 'reverse' %}
+            *       { provider: gpu3090; model: glimmer-3090; reasoning_effort: medium; }
+            .review { provider: gpu5090; model: glimmer-5090; reasoning_effort: medium; }
+            {% else %}
+            *       { provider: gpu5090; model: glimmer-5090; reasoning_effort: medium; }
+            .review { provider: gpu3090; model: glimmer-3090; reasoning_effort: medium; }
+            {% endif %}
+        "
+    ]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    preflight [
+        label="Preflight",
+        shape=parallelogram,
+        timeout="60m",
+        max_retries=0,
+        on_failure="exit",
+        script="set -u
+{% if inputs.gpu_pair | default('normal') != 'normal' and inputs.gpu_pair | default('normal') != 'reverse' %}
+echo 'bad gpu_pair: use normal or reverse'; exit 1
+{% endif %}
+ID={{ inputs.bead }}
+bad=0
+miss() { echo \"MISSING: $1\"; bad=1; }
+case \"$ID\" in rv0000) exit 1;; rv0[0-3][0-9][0-9]|rv0400) ;; *) echo 'not a reserve remap'; exit 1;; esac
+test \"${CSF_REPO_PROFILE:-}\" = remap || miss 'remap repository profile'
+for t in csf git bd csf-contract bwrap timeout cargo rustfmt; do
+  command -v \"$t\" >/dev/null || miss \"$t is not on PATH\"
+done
+cargo clippy --version >/dev/null 2>&1 || miss 'cargo clippy'
+test -x \"$HOME/.local/bin/titania-check\" || miss 'executable Titania checker ($HOME/.local/bin/titania-check)'
+test -d {{ inputs.reference }}/slices || miss 'the reference project'
+test -f Cargo.toml && test -f crates/catalog-tool/src/relations/remap.rs || miss 'the root of an aws-inventory-v2 clone'
+test \"${AWS_CONFIG_FILE:-}\" = /dev/null && test \"${AWS_SHARED_CREDENTIALS_FILE:-}\" = /dev/null || miss 'the setting that hides AWS credentials'
+test -z \"$(env | grep -E '^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|PROFILE)=')\" || miss 'an environment without AWS credentials'
+printf '.csf/\\ntarget/\\n' >> \"$(git rev-parse --git-path info/exclude)\"
+for r in $(git remote); do git remote set-url --push \"$r\" no-push; done
+test \"$bad\" = 0 || exit 1
+mkdir -p catalog && cp -a --reflink=auto {{ inputs.catalog }}/. catalog/
+test -s catalog/aws-api.catalog || miss 'aws-api.catalog (input catalog)'
+git submodule update --init --depth 1 -- .local/aws-models || miss 'the AWS models submodule'
+case \"$(git submodule status -- .local/aws-models)\" in ' '*) ;; *) miss 'the AWS models at the pinned commit';; esac
+test -n \"$(git -C .local/aws-models ls-files | head -1)\" || miss 'files in the AWS models submodule'
+test -z \"$(git status --porcelain)\" || { git status --short | head; miss 'a clean tree after setup'; }
+exit $bad"
+    ]
+
+    brief [
+        label="Read Brief from Tracker",
+        shape=parallelogram,
+        timeout="15m",
+        max_retries=0,
+        on_failure="exit",
+        output_schema="routing",
+        script="set -eu
+ID={{ inputs.bead }}
+csf-contract brief \"$ID\" {{ inputs.tracker }}
+IFS= read -r title < \".csf/brief/$ID.md\"
+case \"$title\" in \"# reserve-$ID: Offline remap: AWS::\"*) ;; *) echo 'not an offline reserve remap'; exit 1;; esac"
+    ]
+
+    implement [
+        label="Resolve one offline remap",
+        timeout="55m",
+        max_retries=0,
+        max_visits=2,
+        prompt="@prompts/implement.md"
+    ]
+
+    fix [
+        label="Repair from existing diff and diagnostics",
+        timeout="35m",
+        max_retries=0,
+        max_visits=4,
+        prompt="@prompts/fix.md"
+    ]
+
+    verify [
+        label="Policy, scope, lint and ticket integration tests",
+        shape=parallelogram,
+        timeout="2h",
+        max_retries=0,
+        max_visits=5,
+        stdin_source="context.base_seal",
+        output_schema="routing",
+        script="set -eu
+ID={{ inputs.bead }}
+set -- $(cat)
+test $# = 2
+BASE=$1 BRIEF=$2
+test \"$(git hash-object .csf/brief/$ID.md)\" = \"$BRIEF\" || { echo 'Brief changed'; exit 1; }
+dirty=$(git -C .local/aws-models status --porcelain)
+test -z \"$dirty\" || { echo 'Model inputs changed'; exit 1; }
+git add -A
+TREE=$(git write-tree)
+csf-contract integrity \"$BASE\" \"$TREE\" 2>&1
+CSF_REPO_STAGE=verify CSF_BASE=$BASE csf repo verify \"$ID\" 2>&1
+git add -A
+test \"$(git write-tree)\" = \"$TREE\" || { echo 'Tree changed during focused checks'; exit 1; }
+test \"$(git hash-object .csf/brief/$ID.md)\" = \"$BRIEF\" || { echo 'Brief changed'; exit 1; }
+echo '{\"context_updates\":{\"review_verdict\":\"pending\",\"verified_seal\":\"'\"$BASE $TREE $BRIEF\"'\"}}'"
+    ]
+
+    reviews [label="Review", shape=component, max_parallel=2, max_visits=7]
+
+    red_team [
+        label="Red Team",
+        class="review",
+        fidelity="truncate",
+        timeout="20m",
+        max_retries=1,
+        output_schema="routing",
+        output_retries=1,
+        prompt="@prompts/red-team.md"
+    ]
+
+    judge [
+        label="Judge",
+        class="review",
+        fidelity="truncate",
+        timeout="20m",
+        max_retries=1,
+        output_schema="routing",
+        output_retries=1,
+        prompt="@prompts/judge.md"
+    ]
+
+    joined [label="Both Done", shape=tripleoctagon]
+
+    tally [
+        label="Require two satisfied independent verdicts",
+        shape=parallelogram,
+        timeout="5m",
+        max_retries=0,
+        on_failure="exit",
+        stdin_source="context.parallel.results",
+        output_schema="routing",
+        script="csf-contract tally"
+    ]
+
+    certify [
+        label="Final offline remap checks including complete catalog-tool regression",
+        shape=parallelogram,
+        timeout="5h",
+        max_retries=0,
+        max_visits=3,
+        goal_gate=true,
+        retry_target="fix",
+        stdin_source="context.verified_seal",
+        script="set -eu
+ID={{ inputs.bead }}
+set -- $(cat)
+test $# = 3
+check_seal() {
+  dirty=$(git -C .local/aws-models status --porcelain)
+  test -z \"$dirty\" || { echo 'Model inputs changed'; exit 1; }
+  git add -A
+  test \"$(git write-tree)\" = \"$1\" || { echo 'Reviewed tree changed'; exit 1; }
+  test \"$(git hash-object .csf/brief/$ID.md)\" = \"$2\" || { echo 'Brief changed'; exit 1; }
+}
+check_seal \"$2\" \"$3\"
+csf-contract integrity \"$1\" \"$2\" 2>&1
+CSF_REPO_STAGE=certify CSF_BASE=$1 csf repo certify \"$ID\" 2>&1
+check_seal \"$2\" \"$3\""
+    ]
+
+    wait_reviews [label="Retry missing verdict", shape=insulator, duration="1m", max_visits=2]
+    wait_agent [label="Resume current work", shape=insulator, duration="1m", max_visits=2]
+    start -> preflight -> brief -> implement
+    implement -> wait_agent [label="Interrupted", condition="outcome=failed"]
+    implement -> verify
+    wait_agent -> fix
+    fix -> wait_agent [label="Interrupted", condition="outcome=failed"]
+    fix -> verify
+    verify -> reviews [label="Checked", condition="outcome=succeeded"]
+    verify -> fix [label="Rejected"]
+    reviews -> red_team
+    reviews -> judge
+    red_team -> joined
+    judge -> joined
+    joined -> tally
+    tally -> certify [label="Both satisfied", condition="outcome=succeeded && context.review_verdict=satisfied"]
+    tally -> wait_reviews [label="Missing verdict", condition="outcome=succeeded && context.review_verdict=missing"]
+    wait_reviews -> reviews
+    tally -> fix [label="Rejected"]
+    certify -> exit [label="Package checked", condition="outcome=succeeded"]
+    certify -> fix [label="Rejected"]
+}

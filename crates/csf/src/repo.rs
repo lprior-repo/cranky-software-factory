@@ -16,6 +16,9 @@ use std::{
     time::Duration,
 };
 
+mod remap;
+pub use remap::FOCUSED;
+
 pub struct Change {
     pub profile: Profile,
     id: String,
@@ -30,6 +33,7 @@ pub struct Change {
 pub enum Profile {
     Full,
     Streamlined,
+    Remap,
 }
 
 impl Profile {
@@ -38,12 +42,17 @@ impl Profile {
             Err(env::VarError::NotPresent) => Ok(Self::Full),
             Ok(name) if name == "full" => Ok(Self::Full),
             Ok(name) if name == "streamlined" => Ok(Self::Streamlined),
-            _ => Err("CSF_REPO_PROFILE must be full or streamlined".to_owned()),
+            Ok(name) if name == "remap" => Ok(Self::Remap),
+            _ => Err("CSF_REPO_PROFILE must be full, streamlined or remap".to_owned()),
         }
     }
 
     pub fn includes(self, gate: &str) -> bool {
-        self == Self::Full || !matches!(gate, "tla" | "verus" | "mutants")
+        match self {
+            Self::Full => true,
+            Self::Streamlined => !matches!(gate, "tla" | "verus" | "mutants"),
+            Self::Remap => matches!(gate, "scope" | "shortcuts" | "comments" | "lint"),
+        }
     }
 }
 
@@ -419,6 +428,9 @@ const PRODUCT: [&str; 6] = [
 ];
 
 fn scope(c: &Change) -> Verdict {
+    if c.profile == Profile::Remap {
+        remap::scope(c)?;
+    }
     if c.files.is_empty() {
         return Err("nothing changed".to_owned());
     }
@@ -591,6 +603,13 @@ fn test(c: &Change) -> Verdict {
             },
         ];
         let out = c.exec(&format!("test-{package}"), &c.root, 90 * MINUTE, &argv)?;
+        if c.profile == Profile::Remap && !remap::package_includes(&out.text, &c.id) {
+            return Err(format!(
+                "missing or failed integration target {}, see {}",
+                c.id,
+                out.failure_log().display()
+            ));
+        }
         let passed = passed_tests(&out.text);
         if passed == 0 {
             return Err(format!(
