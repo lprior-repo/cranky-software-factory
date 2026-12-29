@@ -3,14 +3,15 @@ use std::{fs, io, process::Command, thread, time::Duration};
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     match args {
-        [cmd, item, tracker, verus] if cmd == "brief" => brief(item, tracker, verus),
+        [cmd, item, tracker] if cmd == "brief" => brief(item, tracker, None),
+        [cmd, item, tracker, verus] if cmd == "brief" => brief(item, tracker, Some(verus)),
         [cmd] if cmd == "tally" => {
             let results: Vec<Value> =
                 serde_json::from_reader(io::stdin().lock()).map_err(|e| e.to_string())?;
             print!("{}", tally(&results));
             Ok(())
         }
-        _ => Err("usage: csf-contract brief ITEM TRACKER VERUS | tally".into()),
+        _ => Err("usage: csf-contract brief ITEM TRACKER [VERUS] | tally".into()),
     }
 }
 
@@ -131,7 +132,7 @@ fn git(args: &[&str]) -> Result<String, String> {
     Ok(hash.to_owned())
 }
 
-fn brief(item: &str, tracker: &str, verus: &str) -> Result<(), String> {
+fn brief(item: &str, tracker: &str, verus: Option<&str>) -> Result<(), String> {
     if item.is_empty()
         || !item
             .bytes()
@@ -146,14 +147,11 @@ fn brief(item: &str, tracker: &str, verus: &str) -> Result<(), String> {
         .map_err(|e| format!("{path}: {e}"))?;
     let base = git(&["rev-parse", "HEAD"])?;
     let blob = git(&["hash-object", "-w", &path])?;
-    fs::write(
-        ".csf/env",
-        format!(
-            "export CSF_BASE={base}\nexport VERUS_BIN={}\n",
-            quote(verus)
-        ),
-    )
-    .map_err(|e| format!(".csf/env: {e}"))?;
+    let mut env = format!("export CSF_BASE={base}\n");
+    if let Some(path) = verus {
+        env.push_str(&format!("export VERUS_BIN={}\n", quote(path)));
+    }
+    fs::write(".csf/env", env).map_err(|e| format!(".csf/env: {e}"))?;
     println!("{text}");
     println!(
         "{}",

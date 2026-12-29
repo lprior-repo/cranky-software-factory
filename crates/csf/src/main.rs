@@ -34,6 +34,7 @@ const USAGE: &str = "usage: csf <command> <slice> [gate...]
                           the same for a change to an existing repository,
                           compared with the commit in CSF_BASE
   repo gate ID NAME...    run the named gates on that change
+  CSF_REPO_PROFILE        full (default), or streamlined without tla/verus/mutants
 
 SLICE names a directory below ./slices. Logs go to .csf/logs/SLICE/.";
 
@@ -158,7 +159,11 @@ fn dispatch(args: &[&str]) -> Result<(), String> {
             run(name, &slice(name)?, &chosen)
         }
         ["repo", "gate", id, wanted @ ..] => {
+            let change = Change::open(id)?;
             let find = |name: &&str| {
+                if !change.profile.includes(name) {
+                    return Err(format!("{name} is not part of the streamlined profile"));
+                }
                 repo::GATES
                     .iter()
                     .chain([&repo::LOCKED])
@@ -166,7 +171,7 @@ fn dispatch(args: &[&str]) -> Result<(), String> {
                     .ok_or_else(|| format!("unknown gate `{name}`"))
             };
             let chosen = wanted.iter().map(find).collect::<Result<Vec<_>, _>>()?;
-            run(id, &Change::open(id)?, &chosen)
+            run(id, &change, &chosen)
         }
         ["repo", action, id] => repository(action, id),
         _ => Err(USAGE.to_owned()),
@@ -175,14 +180,29 @@ fn dispatch(args: &[&str]) -> Result<(), String> {
 
 fn repository(action: &str, id: &str) -> Result<(), String> {
     let change = Change::open(id)?;
-    let exact = || repo::GATES.iter();
+    let exact = || {
+        repo::GATES
+            .iter()
+            .filter(|g| change.profile.includes(g.name))
+    };
+    let label = match change.profile {
+        repo::Profile::Full => id.to_owned(),
+        repo::Profile::Streamlined => format!("{id} [streamlined, not full certification]"),
+    };
     let sealed = std::env::var_os("CSF_REPO_STAGE").is_some();
     match action {
-        "spec" => run(id, &change, &repo::SPEC.iter().collect::<Vec<_>>()),
+        "spec" => run(
+            &label,
+            &change,
+            &repo::SPEC
+                .iter()
+                .filter(|g| change.profile.includes(g.name))
+                .collect::<Vec<_>>(),
+        ),
         "freeze" => repo::freeze(&change).map(|done| println!("{done}")),
-        "verify" => evaluate(id, &change, &exact().collect::<Vec<_>>(), sealed),
+        "verify" => evaluate(&label, &change, &exact().collect::<Vec<_>>(), sealed),
         "certify" => evaluate(
-            id,
+            &label,
             &change,
             &[&repo::LOCKED]
                 .into_iter()

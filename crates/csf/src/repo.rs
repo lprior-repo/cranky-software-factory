@@ -17,12 +17,34 @@ use std::{
 };
 
 pub struct Change {
+    pub profile: Profile,
     id: String,
     root: PathBuf,
     base: String,
     files: Vec<String>,
     removed: Vec<String>,
     added: Vec<Source>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    Full,
+    Streamlined,
+}
+
+impl Profile {
+    fn configured() -> Result<Self, String> {
+        match env::var("CSF_REPO_PROFILE") {
+            Err(env::VarError::NotPresent) => Ok(Self::Full),
+            Ok(name) if name == "full" => Ok(Self::Full),
+            Ok(name) if name == "streamlined" => Ok(Self::Streamlined),
+            _ => Err("CSF_REPO_PROFILE must be full or streamlined".to_owned()),
+        }
+    }
+
+    pub fn includes(self, gate: &str) -> bool {
+        self == Self::Full || !matches!(gate, "tla" | "verus" | "mutants")
+    }
 }
 
 pub const SPEC: [Gate<Change>; 2] = [
@@ -118,6 +140,7 @@ impl Change {
         let base = env::var("CSF_BASE")
             .map_err(|_| "set CSF_BASE to the commit this work started from")?;
         let mut change = Self {
+            profile: Profile::configured()?,
             id: id.to_owned(),
             root: PathBuf::from("."),
             base,
@@ -213,6 +236,7 @@ impl Change {
     #[cfg(test)]
     pub(crate) fn fixture(root: PathBuf, base: String) -> Self {
         Self {
+            profile: Profile::Full,
             id: "race".to_owned(),
             root,
             base,
@@ -855,7 +879,11 @@ fn linked(c: &Change) -> Verdict {
         return Err(format!("no Kani harness below {kani}"));
     }
     let mut problems = Vec::new();
-    for proof in [c.proofs("specs/verus/")?, c.proofs("specs/flux/")?].concat() {
+    let mut proofs = c.proofs("specs/flux/")?;
+    if c.profile.includes("verus") {
+        proofs.extend(c.proofs("specs/verus/")?);
+    }
+    for proof in proofs {
         let text = fs::read_to_string(c.root.join(proof)).map_err(|e| format!("{proof}: {e}"))?;
         let production = included(proof, &text)
             .into_iter()
@@ -892,9 +920,11 @@ fn linked(c: &Change) -> Verdict {
 }
 
 mod mutation;
+mod slots;
 
 fn mutants(c: &Change) -> Verdict {
     let ceiling = mutant_jobs_ceiling()?;
+    let _slot = slots::acquire()?;
     let root = absolute(&c.root)?;
     let (diff, output) = (root.clone() + "/.csf/change.diff", root + "/.csf/mutants");
     fs::create_dir_all(&output).map_err(|e| e.to_string())?;
@@ -1037,10 +1067,12 @@ fn cap_jobs(jobs: usize, ceiling: Option<usize>) -> usize {
 
 fn specification(c: &Change) -> Result<Vec<PathBuf>, String> {
     let mut files: Vec<PathBuf> = Vec::new();
-    for dir in c.tla_dirs()? {
-        let mut sources = Vec::new();
-        walk(&c.root.join(&dir), &mut sources)?;
-        files.extend(sources.into_iter().map(|s| PathBuf::from(s.path)));
+    if c.profile.includes("tla") || c.files.iter().any(|p| p.starts_with("specs/tla/")) {
+        for dir in c.tla_dirs()? {
+            let mut sources = Vec::new();
+            walk(&c.root.join(&dir), &mut sources)?;
+            files.extend(sources.into_iter().map(|s| PathBuf::from(s.path)));
+        }
     }
     files.extend(c.veil_models()?.into_iter().map(PathBuf::from));
     files.sort();
@@ -1157,6 +1189,7 @@ mod tests {
 
     fn change(id: &str, files: &[&str]) -> Change {
         Change {
+            profile: Profile::Full,
             id: id.to_owned(),
             root: PathBuf::from("/nonexistent"),
             base: "HEAD~1".to_owned(),
@@ -1164,6 +1197,33 @@ mod tests {
             removed: Vec::new(),
             added: Vec::new(),
         }
+    }
+
+    #[test]
+    fn streamlined_gate_set_is_exact() {
+        let names = |profile: Profile| {
+            GATES
+                .iter()
+                .filter(|g| profile.includes(g.name))
+                .map(|g| g.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(Profile::Full).len(), 12);
+        assert_eq!(
+            names(Profile::Streamlined),
+            [
+                "scope",
+                "shortcuts",
+                "comments",
+                "lint",
+                "test",
+                "veil",
+                "flux",
+                "kani",
+                "linked"
+            ]
+        );
+        assert!(Profile::Streamlined.includes(LOCKED.name));
     }
 
     #[test]

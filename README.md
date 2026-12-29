@@ -43,14 +43,39 @@ flowchart LR
   I --> J[done]
 ```
 
+## AWS inventory: streamlined checks
+
+The inventory workflow explicitly sets `CSF_REPO_PROFILE=streamlined`. It
+uses a Veil specification and checks scope, shortcuts, comments, lint, affected
+package tests, Veil, Flux, Kani and production linkage. Final validation also
+checks the frozen spec. Titania and both independent review votes are required.
+The results are **not full certification**: there is no mutation sweep, TLC
+replay or Verus proof. Existing sealed model files remain locked. An explicit
+request for an omitted gate is rejected, not reported as a pass.
+
+Standalone `csf repo` defaults to `full`. Set `CSF_REPO_PROFILE=full` on a
+separate checkout with the complete reviewed specification and proofs for
+higher assurance. A Veil-only freeze is insufficient for that profile. New
+slice workflows and standalone Titania verification are unchanged.
+
+On a failed implementation or repair, Fabro records a bounded diff and log
+summary in `.csf/resume-ID`. The next attempt works in place, rechecks the
+existing files and returns to verification. The summary is never a verdict.
+
 ## Running several campaigns
 
 For independent `verified-slice` runs, alternate `-I gpu_pair=normal` and
 `-I gpu_pair=reverse` to swap the primary and review GPUs. The inventory
 feeder balances the pair automatically when configured for both cards.
 
-The inventory workflow sets `CARGO_BUILD_JOBS=4`, `RUST_TEST_THREADS=2` and
-`CSF_MUTANT_JOBS=2`. With a mutation ceiling (1 through 8), each ordinary,
+The inventory workflow sets `CARGO_BUILD_JOBS=4` and `RUST_TEST_THREADS=2`.
+The deployment template budgets 106,496 context tokens and 16,384 output
+tokens on both GPUs, leaving headroom for large tool results.
+
+For full checks only, `CSF_MUTATION_SLOTS_DIR` can name a private, absolute
+Linux directory shared by the workers on one host. Two mutation gates may run
+at once; others wait up to three hours before failing. `CSF_MUTANT_JOBS=2`
+separately caps workers per gate. With a ceiling (1 through 8), each ordinary,
 focused or fallback pass checks Linux pressure before starting. At 10% full
 I/O stalls, 40% CPU stalls, 1% full memory stalls over 60 seconds, or above
 90% of a finite cgroup memory limit, it uses one worker. Moderate pressure
@@ -78,7 +103,7 @@ just the compiler cache: each concurrent worker builds its own tree. The
 worker ceiling is per campaign, not a limit on active tickets or disk use.
 
 Inventory agents use `CSF_REPO_STAGE=diagnostic`. The runner reserves freeze,
-full package tests, mutation, verification and certification for the workflow.
+full package tests, verification and final checks for the workflow.
 This prevents accidental duplicate gate runs, not direct shell commands.
 Managed verify and certify stop on the first failed gate. They never accept a
 partial run or reuse a prior verdict. Install the matching runner with
@@ -315,23 +340,20 @@ must be present with one row and the batch must not succeed. Reverse the rows
 to catch a verdict that depends on the last row. Then submit a clean batch to
 check that rejection does not carry over to the next call.
 
-Check the same cases in TLA+, Veil and the public caller using the shared
+Check the same cases in Veil and the public caller using the shared
 classifier. A proof of the per-row decision alone does not establish the batch
 verdict or what the caller publishes. Record any disagreement with the exact
 revision and failing input for review, even when the configured gates pass.
 
-The AWS inventory Fabro workflow enforces this example for `aib16`. After
-`csf repo spec`, `spec_gate` reads `AssessmentAib16.tla` from the exact Git
-tree proposed for review. `csf-contract batch` runs the factory's embedded
+For a separate full-profile replay, `csf-contract batch aib16 TREE` reads
+`AssessmentAib16.tla` from the specified Git tree and runs the embedded
 `reference/contracts/aib16/FactoryBatch.tla` in a temporary directory, not
 the writer's TLC configurations. Rebuild the worker after changing that model.
 
 The replay checks batch verdicts and zero-value buckets, then requires six
 reachable cases: unknown and unreadable in each order, rejection after success,
-and clean recovery. Failure returns to `fix_spec` without issuing a review
-seal. Each attempt writes `.csf/logs/aib16/batch.*.log`. A pass still requires
-independent review and all production gates. This extra check applies to new
-Fabro runs, not standalone `csf` invocations or already frozen models.
+and clean recovery. Each attempt writes `.csf/logs/aib16/batch.*.log`.
+This optional replay is not part of the streamlined workflow.
 
 Run the factory regression with
 `CSF_PROOF_DEFECTS=tla cargo test -p csf --test defects batch::`.

@@ -128,7 +128,6 @@ impl World {
         world.put("campaign/landed.tsv", "")?;
         world.put("campaign/owners.json", "{}")?;
         world.put("workflow.toml", "")?;
-        world.put("verus", "")?;
         world.put("reference", "")?;
         world.put("make-catalog", "#!/bin/sh\necho make-catalog >> \"$WORLD/log\"\n[ -e \"$WORLD/no-catalog\" ] && exit 1\nmkdir catalog && cp a catalog/aws-api.catalog\n")?;
         fs::set_permissions(
@@ -210,6 +209,38 @@ fn kill(mut child: Child) -> Outcome {
 }
 
 #[test]
+fn brief_exports_verus_only_for_legacy_calls() -> Outcome {
+    let w = World::new("brief-env")?;
+    w.put(
+        "seed/bd",
+        "#!/bin/sh\necho '[{\"id\":\"p-a\",\"description\":\"task\"}]'\n",
+    )?;
+    fs::set_permissions(w.0.join("seed/bd"), fs::Permissions::from_mode(0o755))?;
+    let base = sh(&w.0, "git -C seed rev-parse HEAD")?;
+    for (path, export) in [
+        (Some("bin/my verus"), "export VERUS_BIN='bin/my verus'\n"),
+        (None, ""),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_csf-contract"))
+            .current_dir(w.0.join("seed"))
+            .env("PATH", "./:/usr/bin:/bin")
+            .args(["brief", "a", "../tracker"])
+            .args(path)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            w.read("seed/.csf/env"),
+            format!("export CSF_BASE={base}\n{export}")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_success_becomes_a_local_branch_and_nothing_is_pushed() -> Outcome {
     let w = World::new("success")?;
     let before = sh(&w.0, "git -C remote for-each-ref")?;
@@ -228,13 +259,13 @@ fn a_success_becomes_a_local_branch_and_nothing_is_pushed() -> Outcome {
     assert!(w.status()?.contains("on factory/a"));
     let at = |path: &str| w.0.join(path).display().to_string();
     let inputs = format!(
-        "-I bead=a -I tracker={} -I verus={} -I reference={} -I catalog={} ",
+        "-I bead=a -I tracker={} -I reference={} -I catalog={} ",
         at("tracker"),
-        at("verus"),
         at("reference"),
         at("catalog")
     );
     assert!(w.read("log").contains(&inputs));
+    assert!(!w.read("runs/R1/args").contains("verus="));
     assert!(!w.read("runs/R1/args").contains("gpu_pair"));
     assert_eq!(sh(&w.0, "git -C remote for-each-ref")?, before);
     w.put("items/p-a", "open||task|First\n")?;

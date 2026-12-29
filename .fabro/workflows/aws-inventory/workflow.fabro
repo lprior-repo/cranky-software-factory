@@ -1,6 +1,6 @@
 digraph AwsInventory {
     graph [
-        goal="Finish AWS inventory v2 item {{ inputs.bead }} (.csf/brief/{{ inputs.bead }}.md) as a verified change that passes: csf repo certify {{ inputs.bead }}",
+        goal="Finish AWS inventory v2 item {{ inputs.bead }} (.csf/brief/{{ inputs.bead }}.md) under the streamlined review profile, not full certification",
         rankdir=LR,
         default_fidelity="compact",
         stall_timeout="6h",
@@ -34,18 +34,18 @@ ID={{ inputs.bead }}
 bad=0
 miss() { echo \"MISSING: $1\"; bad=1; }
 case \"$ID\" in ''|*[!a-z0-9]*) echo 'bad item id: use the short id, such as aib16'; exit 1;; esac
-for t in csf git bd csf-contract bwrap timeout java tlc lake flux verify-scoped cargo rustfmt cargo-kani cargo-mutants; do
+test \"${CSF_REPO_PROFILE:-}\" = streamlined || miss 'streamlined repository profile'
+for t in csf git bd csf-contract bwrap timeout lake flux verify-scoped cargo rustfmt cargo-kani; do
   command -v \"$t\" >/dev/null || miss \"$t is not on PATH\"
 done
 cargo clippy --version >/dev/null 2>&1 || miss 'cargo clippy'
 test -x \"$HOME/.local/bin/titania-check\" || miss 'executable Titania checker ($HOME/.local/bin/titania-check)'
-test -x {{ inputs.verus }} || miss 'the Verus binary (input verus)'
 test -d \"${VEIL_HOME:-$HOME/.local/share/veil}\" || miss 'Veil checkout (VEIL_HOME)'
 test -d {{ inputs.reference }}/slices || miss 'the reference project'
-test -f scripts/verify-tla.sh && test -d crates/assessment || miss 'the root of an aws-inventory-v2 clone'
+test -f Cargo.toml && test -d crates/assessment || miss 'the root of an aws-inventory-v2 clone'
 test \"${AWS_CONFIG_FILE:-}\" = /dev/null && test \"${AWS_SHARED_CREDENTIALS_FILE:-}\" = /dev/null || miss 'the setting that hides AWS credentials'
 test -z \"$(env | grep -E '^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|PROFILE)=')\" || miss 'an environment without AWS credentials'
-printf '.csf/\\ntarget/\\nmutants.out*/\\n' >> \"$(git rev-parse --git-path info/exclude)\"
+printf '.csf/\\ntarget/\\n' >> \"$(git rev-parse --git-path info/exclude)\"
 for r in $(git remote); do git remote set-url --push \"$r\" no-push; done
 test \"$bad\" = 0 || exit 1
 mkdir -p catalog && cp -a --reflink=auto {{ inputs.catalog }}/. catalog/
@@ -64,11 +64,11 @@ exit $bad"
         max_retries=0,
         on_failure="exit",
         output_schema="routing",
-        script="csf-contract brief {{ inputs.bead }} {{ inputs.tracker }} {{ inputs.verus }}"
+        script="csf-contract brief {{ inputs.bead }} {{ inputs.tracker }}"
     ]
 
     write_spec [
-        label="Write TLA+ and Veil Spec",
+        label="Write Veil Spec",
         timeout="6h",
         max_retries=1,
         max_visits=40,
@@ -89,14 +89,13 @@ set -- $(cat)
 BASE=$1 BRIEF=$2
 git cat-file blob \"$BRIEF\" > \".csf/brief/$ID.md\"
 git add -A
-git diff --cached --exit-code --stat \"$BASE\" -- . \":(exclude)specs/tla/assessment_$ID\" \":(exclude)specs/veil/$ID\" || {
-  echo \"SEAL BROKEN: before approval only specs/tla/assessment_$ID/ and specs/veil/$ID/ may change. Restore with: git checkout $BASE -- PATH (git rm files you added).\"; exit 1; }
+git diff --cached --exit-code --stat \"$BASE\" -- . \":(exclude)specs/veil/$ID\" || {
+  echo \"SEAL BROKEN: before approval only specs/veil/$ID/ may change. Restore with: git checkout $BASE -- PATH (git rm files you added).\"; exit 1; }
 remarks() { git diff --cached -U0 \"$BASE\" -- \"$1\" | grep -nE \"$2\"; }
-if remarks '*.tla' '^[+].*([(][*]|[\\\\][*])' || remarks '*.lean' '^[+](.*[[:space:]])?(--|/-)'; then
+if remarks '*.lean' '^[+](.*[[:space:]])?(--|/-)'; then
   echo 'COMMENTS: this repository allows none. Remove the lines above.'; exit 1; fi
 TREE=$(git write-tree)
 CSF_BASE=$BASE csf repo spec \"$ID\" 2>&1
-csf-contract batch \"$ID\" \"$TREE\" 2>&1
 echo '{\"context_updates\":{\"spec_verdict\":\"pending\",\"spec_seal\":\"'\"$BASE $TREE $BRIEF\"'\"}}'"
     ]
 
@@ -147,10 +146,35 @@ set -- $(cat)
 CSF_REPO_STAGE=freeze CSF_BASE=$1 csf repo freeze {{ inputs.bead }} 2>&1"
     ]
 
+    resume_implement [
+        label="Recover implement progress",
+        shape=parallelogram,
+        timeout="2m",
+        max_retries=0,
+        on_failure="exit",
+        stdin_source="context.spec_seal",
+        script="set -eu
+ID={{ inputs.bead }}
+set -- $(cat)
+BASE=$1
+snapshot=$(mktemp .csf/resume.XXXXXXXX)
+{
+  echo 'Retry implement: inspect current files and logs before continuing'
+  git status --short -uall | head -12 | cut -c1-120
+  git diff --stat=100,70,12 \"$BASE\" | cut -c1-120
+  find .csf/logs/$ID -type f -printf '%T@ %p\\n' | sort -rn | head -6 | cut -d' ' -f2- | while IFS= read -r log; do
+    printf '%s: ' \"$log\"
+    tail -c 1024 \"$log\" | tail -2 | cut -c1-120
+  done
+} > \"$snapshot\"
+mv \"$snapshot\" .csf/resume-$ID
+head -40 .csf/resume-$ID | head -c 3000"
+    ]
+
     implement [
         label="Implement Change and Proofs",
         timeout="8h",
-        max_retries=1,
+        max_retries=0,
         max_visits=40,
         prompt="@prompts/implement.md"
     ]
@@ -169,21 +193,46 @@ set -- $(cat)
 BASE=$1 SPEC=$2 BRIEF=$3
 git cat-file blob \"$BRIEF\" > \".csf/brief/$ID.md\"
 git add -A
-git diff --cached --exit-code --stat \"$SPEC\" -- \"specs/tla/assessment_$ID\" \"specs/veil/$ID\" || {
+git diff --cached --exit-code --stat \"$SPEC\" -- \"specs/veil/$ID\" || {
   echo \"SEAL BROKEN: the specification is frozen. Restore with: git checkout $SPEC -- PATH (git rm files you added).\"; exit 1; }
 remarks() { git diff --cached -U0 \"$BASE\" -- \"$1\" | grep -nE \"$2\"; }
 if remarks '*.rs' '^[+](.*[[:space:];{}(),])?(//|/[*])' || remarks '*.toml' '^[+][[:space:]]*#'; then
   echo 'COMMENTS: this repository allows none. Remove the lines above.'; exit 1; fi
 TREE=$(git write-tree)
 csf-contract integrity \"$BASE\" \"$TREE\" 2>&1
-CSF_REPO_STAGE=verify CSF_BASE=$BASE VERUS_BIN={{ inputs.verus }} csf repo verify \"$ID\" 2>&1
+CSF_REPO_STAGE=verify CSF_BASE=$BASE csf repo verify \"$ID\" 2>&1
 echo '{\"context_updates\":{\"verified_seal\":\"'\"$BASE $TREE\"'\"}}'"
+    ]
+
+    resume_fix [
+        label="Recover fix progress",
+        shape=parallelogram,
+        timeout="2m",
+        max_retries=0,
+        on_failure="exit",
+        stdin_source="context.spec_seal",
+        script="set -eu
+ID={{ inputs.bead }}
+set -- $(cat)
+BASE=$1
+snapshot=$(mktemp .csf/resume.XXXXXXXX)
+{
+  echo 'Retry fix: inspect current files and logs before continuing'
+  git status --short -uall | head -12 | cut -c1-120
+  git diff --stat=100,70,12 \"$BASE\" | cut -c1-120
+  find .csf/logs/$ID -type f -printf '%T@ %p\\n' | sort -rn | head -6 | cut -d' ' -f2- | while IFS= read -r log; do
+    printf '%s: ' \"$log\"
+    tail -c 1024 \"$log\" | tail -2 | cut -c1-120
+  done
+} > \"$snapshot\"
+mv \"$snapshot\" .csf/resume-$ID
+head -40 .csf/resume-$ID | head -c 3000"
     ]
 
     fix [
         label="Fix",
         timeout="8h",
-        max_retries=1,
+        max_retries=0,
         max_visits=60,
         prompt="@prompts/fix.md"
     ]
@@ -239,7 +288,7 @@ echo \"restored $2\""
     ]
 
     certify [
-        label="csf repo certify",
+        label="Streamlined final checks",
         shape=parallelogram,
         timeout="20h",
         max_retries=0,
@@ -252,7 +301,7 @@ set -- $(cat)
 git add -A
 test \"$(git write-tree)\" = \"$2\" || { echo 'the reviewed tree changed'; exit 1; }
 csf-contract integrity \"$1\" \"$2\" 2>&1
-CSF_REPO_STAGE=certify CSF_BASE=$1 VERUS_BIN={{ inputs.verus }} csf repo certify {{ inputs.bead }} 2>&1"
+CSF_REPO_STAGE=certify CSF_BASE=$1 csf repo certify {{ inputs.bead }} 2>&1"
     ]
 
     wait_write_spec  [label="Wait for GPU", shape=insulator, duration="5m"]
@@ -285,14 +334,14 @@ CSF_REPO_STAGE=certify CSF_BASE=$1 VERUS_BIN={{ inputs.verus }} csf repo certify
 
     implement -> wait_implement [label="Agent failed", condition="outcome=failed"]
     implement -> verify
-    wait_implement -> implement
+    wait_implement -> resume_implement -> implement
 
     verify -> reviews [label="Accepted", condition="outcome=succeeded"]
     verify -> fix     [label="Rejected"]
 
     fix -> wait_fix [label="Agent failed", condition="outcome=failed"]
     fix -> verify
-    wait_fix -> fix
+    wait_fix -> resume_fix -> fix
 
     reviews  -> red_team
     reviews  -> judge
@@ -305,6 +354,6 @@ CSF_REPO_STAGE=certify CSF_BASE=$1 VERUS_BIN={{ inputs.verus }} csf repo certify
     wait_reviews -> reviews
     tally -> fix     [label="Sent back"]
 
-    certify -> exit [label="Certified", condition="outcome=succeeded"]
+    certify -> exit [label="Streamlined checks passed", condition="outcome=succeeded"]
     certify -> fix  [label="Rejected"]
 }

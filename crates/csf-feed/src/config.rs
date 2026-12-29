@@ -41,7 +41,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         let start = "run --detach --environment local --label csf=feed --label csf-feed={key} \
-            -I bead={id} -I tracker={tracker} -I verus={verus} -I reference={reference} \
+            -I bead={id} -I tracker={tracker} -I reference={reference} \
             -I catalog={catalog} {workflow}";
         let inputs = "crates/catalog-tool crates/harness crates/core scripts/catalog-inputs Cargo.toml Cargo.lock \
             models.lock moon.yml .gitmodules .gitattributes .local/aws-models";
@@ -162,9 +162,17 @@ impl Config {
         args
     }
 
+    fn required_verus(&self) -> Option<&PathBuf> {
+        self.start
+            .iter()
+            .any(|arg| arg.contains("{verus}"))
+            .then_some(&self.verus)
+    }
+
     pub fn missing(&self) -> Option<String> {
-        [&self.workflow, &self.verus, &self.reference]
+        [&self.workflow, &self.reference]
             .into_iter()
+            .chain(self.required_verus())
             .find(|path| !path.exists())
             .map(|path| format!("{} does not exist", path.display()))
     }
@@ -225,12 +233,12 @@ impl Config {
             &self.tracker,
             &self.state,
             &self.workflow,
-            &self.verus,
             &self.reference,
             &self.catalog,
         ];
         if paths
             .into_iter()
+            .chain(self.required_verus())
             .chain(&self.reserve_tracker)
             .any(|p| !p.is_absolute())
         {
@@ -294,6 +302,27 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_legacy_launches_require_verus() -> Result<(), String> {
+        let home = Path::new("/nowhere/home");
+        let settings = "workflow='/'\nreference='/'\nverus='~/missing'";
+        let default = Config::parse(settings, home)?;
+        assert_eq!(default.missing(), None);
+        let legacy = Config::parse(
+            &format!("{settings}\nstart=['{{id}}', '{{key}}', 'verus={{verus}}']"),
+            home,
+        )?;
+        assert_eq!(
+            legacy.missing().as_deref(),
+            Some("/nowhere/home/missing does not exist")
+        );
+        assert_eq!(
+            legacy.arguments("a", "key", None),
+            ["--json", "a", "key", "verus=/nowhere/home/missing"]
+        );
+        Ok(())
+    }
 
     #[test]
     fn max_parallel_defaults_to_one_and_accepts_only_one_through_eight() -> Result<(), String> {

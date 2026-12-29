@@ -915,6 +915,41 @@ fn repo_bench(name: &str) -> Checked<Bench> {
 }
 
 #[test]
+fn streamlined_enforces_approval_and_never_passes_omitted_gates() -> Checked {
+    let bench = repo_bench("streamlined")?;
+    let run = |profile: &str, args: &[&str]| {
+        output(
+            bench
+                .command(args)
+                .env("CSF_BASE", "HEAD")
+                .env("CSF_REPO_PROFILE", profile),
+        )
+    };
+    let freeze = ["repo", "freeze", "holds"];
+    assert!(!run("streamlined", &freeze)?.status.success());
+    let model = bench.project.join("specs/veil/holds/Model.lean");
+    make(&bench.project.join("specs/veil/holds"))?;
+    write(&model, "def n := 1\n")?;
+    for profile in ["full", "typo", ""] {
+        assert!(!run(profile, &freeze)?.status.success());
+    }
+    let frozen = run("streamlined", &freeze)?;
+    assert!(frozen.status.success(), "{frozen:?}");
+    let gate = |name: &str| run("streamlined", &["repo", "gate", "holds", name]);
+    assert!(gate("locked")?.status.success());
+    for name in ["mutants", "tla", "verus"] {
+        let result = gate(name)?;
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("not part of the streamlined profile")
+        );
+    }
+    write(&model, "def n := 2\n")?;
+    assert!(!gate("locked")?.status.success());
+    Ok(())
+}
+
+#[test]
 fn repo_approval_survives_a_path_prefix_but_not_a_model_edit() -> Checked {
     let bench = repo_bench("repo-lock")?;
     let model = "specs/veil/holds/Model.lean";
@@ -931,6 +966,15 @@ fn repo_approval_survives_a_path_prefix_but_not_a_model_edit() -> Checked {
     let check = || run(&["repo", "gate", "holds", "locked"]);
     let good = check()?;
     assert!(good.status.success(), "{good:?}");
+    let streamlined = || {
+        output(
+            bench
+                .command(&["repo", "gate", "holds", "locked"])
+                .env("CSF_BASE", "HEAD")
+                .env("CSF_REPO_PROFILE", "streamlined"),
+        )
+    };
+    assert!(streamlined()?.status.success());
     let dir = bench.home.join("state/csf");
     let file = fs::read_dir(&dir)
         .map_err(explain(&dir))?
@@ -949,6 +993,7 @@ fn repo_approval_survives_a_path_prefix_but_not_a_model_edit() -> Checked {
     assert!(!changed.status.success());
     assert!(stdout(&changed).contains("changed after approval"));
     assert!(stdout(&changed).contains(model));
+    assert!(!streamlined()?.status.success());
     assert_eq!(read(&file)?, legacy);
     Ok(())
 }

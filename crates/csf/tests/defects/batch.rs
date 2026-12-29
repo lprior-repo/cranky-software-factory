@@ -21,12 +21,7 @@ fn replay(model: &str, name: &str) -> Checked<String> {
     git(&["add", "specs"])?;
     let tree = git(&["write-tree"])?;
     write(&path, "not the sealed model")?;
-    let guard = GRAPH
-        .split_once("    spec_gate [")
-        .and_then(|(_, node)| node.split_once("    fix_spec ["))
-        .and_then(|(gate, _)| gate.lines().find(|line| line.contains(GUARD)))
-        .ok_or("spec_gate must check the independent contract")?
-        .replace("\\\"", "\"");
+    let guard = GUARD.replace("\\\"", "\"");
     let checked = output(
         Command::new("sh")
             .args(["-ec", &format!("{guard}\necho sealed")])
@@ -44,10 +39,24 @@ fn replay(model: &str, name: &str) -> Checked<String> {
 }
 
 #[test]
-fn spec_gate_routes_contract_failures_to_repair() -> Checked {
+fn streamlined_spec_gate_routes_veil_failures_to_repair() -> Checked {
     let (_, start) = GRAPH.split_once("    spec_gate [").ok_or("spec_gate")?;
     let (gate, _) = start.split_once("    fix_spec [").ok_or("fix_spec")?;
-    let (_, after) = gate.split_once(GUARD).ok_or("no contract")?;
+    let (_, after) = gate.split_once("csf repo spec").ok_or("no spec check")?;
+    assert!(gate.contains("specs/veil/$ID"));
+    for removed in [
+        "csf-contract batch",
+        "tlc",
+        "specs/tla",
+        "verus",
+        "cargo-mutants",
+    ] {
+        assert!(!GRAPH.contains(removed), "{removed}");
+    }
+    assert!(
+        include_str!("../../../../.fabro/workflows/aws-inventory/workflow.toml")
+            .contains("CSF_REPO_PROFILE = \"streamlined\"")
+    );
     assert!(after.contains("spec_seal"));
     assert!(GRAPH.contains("spec_gate -> fix_spec"));
     Ok(())
