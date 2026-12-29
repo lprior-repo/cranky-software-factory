@@ -4,7 +4,7 @@ digraph OfflineRemap {
         rankdir=LR,
         default_fidelity="compact",
         stall_timeout="6h",
-        loop_restart_signature_limit=6,
+        loop_restart_signature_limit=3,
         max_node_visits=8,
         model_stylesheet="
             {% if inputs.gpu_pair | default('normal') == 'reverse' %}
@@ -82,7 +82,7 @@ case \"$title\" in \"# reserve-$ID: Offline remap: AWS::\"*) ;; *) echo 'not an 
         label="Repair from existing diff and diagnostics",
         timeout="35m",
         max_retries=0,
-        max_visits=4,
+        max_visits=3,
         prompt="@prompts/fix.md"
     ]
 
@@ -91,7 +91,7 @@ case \"$title\" in \"# reserve-$ID: Offline remap: AWS::\"*) ;; *) echo 'not an 
         shape=parallelogram,
         timeout="2h",
         max_retries=0,
-        max_visits=5,
+        max_visits=4,
         stdin_source="context.base_seal",
         output_schema="routing",
         script="set -eu
@@ -112,7 +112,7 @@ test \"$(git hash-object .csf/brief/$ID.md)\" = \"$BRIEF\" || { echo 'Brief chan
 echo '{\"context_updates\":{\"review_verdict\":\"pending\",\"verified_seal\":\"'\"$BASE $TREE $BRIEF\"'\"}}'"
     ]
 
-    reviews [label="Review", shape=component, max_parallel=2, max_visits=7]
+    reviews [label="Review", shape=component, max_parallel=2, max_visits=3]
 
     red_team [
         label="Red Team",
@@ -154,7 +154,7 @@ echo '{\"context_updates\":{\"review_verdict\":\"pending\",\"verified_seal\":\"'
         shape=parallelogram,
         timeout="5h",
         max_retries=0,
-        max_visits=3,
+        max_visits=2,
         goal_gate=true,
         retry_target="fix",
         stdin_source="context.verified_seal",

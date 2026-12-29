@@ -4,8 +4,8 @@ digraph AwsInventory {
         rankdir=LR,
         default_fidelity="compact",
         stall_timeout="6h",
-        loop_restart_signature_limit=100,
-        max_node_visits=60,
+        loop_restart_signature_limit=4,
+        max_node_visits=12,
         model_stylesheet="
             {% if inputs.gpu_pair | default('normal') == 'reverse' %}
             *       { provider: gpu3090; model: glimmer-3090; reasoning_effort: high; }
@@ -69,18 +69,18 @@ exit $bad"
 
     write_spec [
         label="Write Veil Spec",
-        timeout="6h",
-        max_retries=1,
-        max_visits=40,
+        timeout="4h",
+        max_retries=0,
+        max_visits=3,
         prompt="@prompts/spec.md"
     ]
 
     spec_gate [
         label="csf repo spec",
         shape=parallelogram,
-        timeout="6h",
+        timeout="1h",
         max_retries=0,
-        max_visits=20,
+        max_visits=3,
         stdin_source="context.base_seal",
         output_schema="routing",
         script="set -eu
@@ -101,9 +101,9 @@ echo '{\"context_updates\":{\"spec_verdict\":\"pending\",\"spec_seal\":\"'\"$BAS
 
     fix_spec [
         label="Fix Spec",
-        timeout="6h",
-        max_retries=1,
-        max_visits=60,
+        timeout="4h",
+        max_retries=0,
+        max_visits=3,
         prompt="@prompts/fix-spec.md"
     ]
 
@@ -111,9 +111,9 @@ echo '{\"context_updates\":{\"spec_verdict\":\"pending\",\"spec_seal\":\"'\"$BAS
         label="Independent Spec Review",
         class="review",
         fidelity="truncate",
-        timeout="4h",
-        max_retries=2,
-        max_visits=60,
+        timeout="2h",
+        max_retries=0,
+        max_visits=3,
         output_schema="routing",
         output_retries=3,
         prompt="@prompts/review-spec.md"
@@ -173,18 +173,18 @@ head -40 .csf/resume-$ID | head -c 3000"
 
     implement [
         label="Implement Change and Proofs",
-        timeout="8h",
+        timeout="4h",
         max_retries=0,
-        max_visits=40,
+        max_visits=3,
         prompt="@prompts/implement.md"
     ]
 
     verify [
         label="csf repo verify",
         shape=parallelogram,
-        timeout="20h",
+        timeout="4h",
         max_retries=0,
-        max_visits=30,
+        max_visits=4,
         stdin_source="context.spec_seal",
         output_schema="routing",
         script="set -eu
@@ -231,20 +231,20 @@ head -40 .csf/resume-$ID | head -c 3000"
 
     fix [
         label="Fix",
-        timeout="8h",
+        timeout="4h",
         max_retries=0,
-        max_visits=60,
+        max_visits=4,
         prompt="@prompts/fix.md"
     ]
 
-    reviews [label="Review", shape=component, max_parallel=2, max_visits=60]
+    reviews [label="Review", shape=component, max_parallel=2, max_visits=3]
 
     red_team [
         label="Red Team",
         class="review",
         fidelity="truncate",
-        timeout="4h",
-        max_retries=2,
+        timeout="1h",
+        max_retries=0,
         output_schema="routing",
         output_retries=3,
         prompt="@prompts/red-team.md"
@@ -254,8 +254,8 @@ head -40 .csf/resume-$ID | head -c 3000"
         label="Judge",
         class="review",
         fidelity="truncate",
-        timeout="4h",
-        max_retries=2,
+        timeout="1h",
+        max_retries=0,
         output_schema="routing",
         output_retries=3,
         prompt="@prompts/judge.md"
@@ -290,9 +290,9 @@ echo \"restored $2\""
     certify [
         label="Streamlined final checks",
         shape=parallelogram,
-        timeout="20h",
+        timeout="4h",
         max_retries=0,
-        max_visits=6,
+        max_visits=3,
         goal_gate=true,
         retry_target="fix",
         stdin_source="context.verified_seal",
