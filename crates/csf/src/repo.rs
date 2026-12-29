@@ -584,10 +584,32 @@ fn checked_failures(out: &Output, package: &str) -> Result<BTreeSet<String>, Str
     Ok(names)
 }
 
+fn parse_test_threads(raw: &str) -> Result<u32, String> {
+    let threads: u32 = raw
+        .trim()
+        .parse()
+        .map_err(|_| "CSF_TEST_THREADS must be a positive integer".to_owned())?;
+    if threads == 0 {
+        return Err("CSF_TEST_THREADS must be a positive integer".to_owned());
+    }
+    Ok(threads)
+}
+
+fn test_threads(package: &str) -> Result<u32, String> {
+    if let Ok(raw) = env::var("CSF_TEST_THREADS") {
+        return parse_test_threads(&raw);
+    }
+    if parallel_test_packages()?.contains(package) {
+        Ok(2)
+    } else {
+        Ok(1)
+    }
+}
+
 fn test(c: &Change) -> Verdict {
-    let parallel = parallel_test_packages()?;
     let mut total = 0;
     for (_, package) in c.packages()? {
+        let threads_arg = format!("--test-threads={}", test_threads(&package)?);
         let argv = [
             "cargo",
             "test",
@@ -596,11 +618,7 @@ fn test(c: &Change) -> Verdict {
             "-p",
             &package,
             "--",
-            if parallel.contains(&package) {
-                "--test-threads=2"
-            } else {
-                "--test-threads=1"
-            },
+            threads_arg.as_str(),
         ];
         let out = c.exec(&format!("test-{package}"), &c.root, 90 * MINUTE, &argv)?;
         if c.profile == Profile::Remap && !remap::package_includes(&out.text, &c.id) {
@@ -1129,6 +1147,17 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("crates/a/src/x.rs", "++ counter;\n")]
         );
+    }
+
+    #[test]
+    fn parse_test_threads_accepts_only_positive_integers() {
+        assert_eq!(parse_test_threads("1"), Ok(1));
+        assert_eq!(parse_test_threads("8"), Ok(8));
+        assert_eq!(parse_test_threads(" 4 "), Ok(4));
+        assert!(parse_test_threads("0").is_err());
+        assert!(parse_test_threads("-1").is_err());
+        assert!(parse_test_threads("fast").is_err());
+        assert!(parse_test_threads("").is_err());
     }
 
     #[test]

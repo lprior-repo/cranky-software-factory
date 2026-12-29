@@ -80,8 +80,8 @@ impl Default for Config {
             tries: 2,
             max_parallel: 1,
             balance_gpus: false,
-            poll_seconds: 300,
-            watch_seconds: 60,
+            poll_seconds: 60,
+            watch_seconds: 15,
             min_free_gb: 100,
             disks: vec!["~/.local/share/csf".into(), "~/.fabro/storage".into()],
         }
