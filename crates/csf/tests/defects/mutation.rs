@@ -1,5 +1,63 @@
 use super::{make, output, read, repo_bench, stdout, write, Checked};
-use std::env;
+use std::{env, path::Path, process::Command};
+
+fn pinned_models(root: &Path) -> Checked {
+    let git = |dir: &Path, args: &[&str]| -> Checked<String> {
+        let out = output(Command::new("git").current_dir(dir).args(args))?;
+        if !out.status.success() {
+            return Err(format!("{out:?}"));
+        }
+        Ok(stdout(&out))
+    };
+    let commit = [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "models",
+    ];
+    let dir = root.join(".local/aws-models");
+    make(&dir)?;
+    git(&dir, &["init", "-q"])?;
+    write(&dir.join("model"), "fixture")?;
+    git(&dir, &["add", "model"])?;
+    git(&dir, &commit)?;
+    let pin = git(&dir, &["rev-parse", "HEAD"])?;
+    write(&root.join("models.lock"), &format!("aws-models: {pin}"))?;
+    write(
+        &root.join(".gitmodules"),
+        "[submodule \".local/aws-models\"]\npath = .local/aws-models\nurl = unused\n",
+    )?;
+    git(
+        root,
+        &["add", ".local/aws-models", ".gitmodules", "models.lock"],
+    )?;
+    git(root, &commit)?;
+    git(root, &["submodule", "absorbgitdirs"])?;
+    Ok(())
+}
+
+#[test]
+fn r1_repo_mutants_rejects_wrong_model_pin_before_cargo() -> Checked {
+    let bench = repo_bench("repo-wrong-model-pin")?;
+    pinned_models(&bench.project)?;
+    write(&bench.project.join("models.lock"), "aws-models: wrong\n")?;
+    let result = output(
+        bench
+            .command(&["repo", "gate", "holds", "mutants"])
+            .env("CSF_BASE", "HEAD"),
+    )?;
+    assert!(!result.status.success(), "{result:?}");
+    assert!(
+        stdout(&result).contains("models.lock differs"),
+        "{result:?}"
+    );
+    Ok(())
+}
 
 const LIB: &str = r#"pub fn local(value: bool) -> bool { value }
 pub fn matching(value: bool) -> bool { value }
@@ -33,6 +91,7 @@ fn repo_mutants_rechecks_survivors_with_the_full_suite() -> Checked {
     }
     let bench = repo_bench("repo-mutants")?;
     let root = &bench.project;
+    pinned_models(root)?;
     let invalid = output(
         bench
             .command(&["repo", "gate", "holds", "mutants"])
@@ -65,6 +124,11 @@ version = "0.1.0"
         &root.join("tests/holds.rs"),
         r#"#[test]
 fn r2_matching_preserves_both_values() {
+    let git = std::process::Command::new("git")
+        .args(["-C", ".local/aws-models", "rev-parse", "HEAD"])
+        .output().unwrap();
+    assert!(git.status.success());
+    assert_eq!(format!("aws-models: {}", String::from_utf8(git.stdout).unwrap().trim()), include_str!("../models.lock").trim());
     assert!(fixture::matching(true));
     assert!(!fixture::matching(false));
 }

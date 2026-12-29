@@ -64,6 +64,19 @@ workspace on hosts with a matching Cargo launcher. Stock Cargo ignores this
 setting. Reuse compiler intermediates, never test results. Do not point
 mutation workers or separate workspaces at a common writable target.
 
+`CSF_PARALLEL_TEST_PACKAGES` selects exact comma-separated package names for
+two libtest threads in the repository test gate. The inventory workflow opts
+in `inventory-assessment` only. Other packages, or all packages when unset,
+run with one thread. Base and candidate use identical arguments. Empty names,
+wildcards, duplicate entries and inconsistent failure totals are rejected.
+
+On hosts with Mr Boxington (MBX), share compiled actions across checkouts
+but keep each workspace's Cargo build directory private. Compare `mbx stats`
+before and after a fresh checkout, then change a test to confirm it still
+fails. Check the filesystem holding the mutation temporary directory, not
+just the compiler cache: each concurrent worker builds its own tree. The
+worker ceiling is per campaign, not a limit on active tickets or disk use.
+
 Inventory agents use `CSF_REPO_STAGE=diagnostic`. The runner reserves freeze,
 full package tests, mutation, verification and certification for the workflow.
 This prevents accidental duplicate gate runs, not direct shell commands.
@@ -270,6 +283,17 @@ runs the library and matching integration tests first. A failing test already
 detects that mutation. Every other mutation, including one that did not build,
 goes to the full package suite. The normal `test` gate still runs unchanged.
 Other package layouts use the full suite from the start.
+
+For inventory checkouts, the runner verifies the base gitlink, index, model
+HEAD and `models.lock` before starting Cargo. It prepares the changed tree
+and generated catalog outside the source checkout, fetching only the pinned
+model revision from local Git storage. It does not copy the parent `.git`
+directory or the submodule's remotes. These runs use `--copy-vcs=true` for
+the isolated nested repository and require a passing unmodified baseline
+before each test pass. Set `CSF_MUTATION_STAGE_DIR` to an existing absolute
+directory outside the checkout to select a dedicated build volume. Set the
+worker temporary location separately in the host launcher. Ordinary projects
+without the model submodule retain the usual copy behavior.
 
 Both passes share the original 180-minute limit. Missing, repeated or
 unexpected results, timeouts, final survivors and zero catches fail the gate.

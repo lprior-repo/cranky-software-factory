@@ -505,7 +505,51 @@ fn passed_tests(text: &str) -> u64 {
         .sum()
 }
 
+fn parallel_test_packages() -> Result<BTreeSet<String>, String> {
+    const KEY: &str = "CSF_PARALLEL_TEST_PACKAGES";
+    let mut names = BTreeSet::new();
+    let list = match env::var(KEY) {
+        Ok(list) => list,
+        Err(env::VarError::NotPresent) => return Ok(names),
+        Err(env::VarError::NotUnicode(_)) => return Err(format!("{KEY} must be UTF-8")),
+    };
+    for name in list.split(',') {
+        if name.is_empty()
+            || name.starts_with('-')
+            || !name.bytes().any(|b| b.is_ascii_alphanumeric())
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || !names.insert(name.to_owned())
+        {
+            return Err(format!(
+                "{KEY} requires comma-separated distinct package names"
+            ));
+        }
+    }
+    Ok(names)
+}
+
+fn checked_failures(out: &Output, package: &str) -> Result<BTreeSet<String>, String> {
+    let names = failed_tests(&out.text);
+    let count = out
+        .text
+        .lines()
+        .filter(|l| l.starts_with("test result:"))
+        .try_fold(0u64, |total, line| {
+            total.checked_add(parse::number_before(line, " failed")?)
+        });
+    if count != Some(names.len() as u64) || out.ok != names.is_empty() {
+        return Err(format!(
+            "inconsistent test failures for {package}, see {}",
+            out.failure_log().display()
+        ));
+    }
+    Ok(names)
+}
+
 fn test(c: &Change) -> Verdict {
+    let parallel = parallel_test_packages()?;
     let mut total = 0;
     for (_, package) in c.packages()? {
         let argv = [
@@ -516,7 +560,11 @@ fn test(c: &Change) -> Verdict {
             "-p",
             &package,
             "--",
-            "--test-threads=1",
+            if parallel.contains(&package) {
+                "--test-threads=2"
+            } else {
+                "--test-threads=1"
+            },
         ];
         let out = c.exec(&format!("test-{package}"), &c.root, 90 * MINUTE, &argv)?;
         let passed = passed_tests(&out.text);
@@ -527,15 +575,11 @@ fn test(c: &Change) -> Verdict {
             ));
         }
         total += passed;
-        if !out.ok {
-            let failed = failed_tests(&out.text);
-            let known = if failed.is_empty() {
-                BTreeSet::new()
-            } else {
-                failing_on_base(c, &argv, &package)?
-            };
+        let failed = checked_failures(&out, &package)?;
+        if !failed.is_empty() {
+            let known = failing_on_base(c, &argv, &package)?;
             let new: Vec<&str> = failed.difference(&known).map(String::as_str).collect();
-            if failed.is_empty() || !new.is_empty() {
+            if !new.is_empty() {
                 return Err(format!(
                     "{package} fails: {}, see {}",
                     new.join(", "),
@@ -558,7 +602,7 @@ fn failing_on_base(c: &Change, argv: &[&str], package: &str) -> Result<BTreeSet<
             out.failure_log().display()
         ));
     }
-    Ok(failed_tests(&out.text))
+    checked_failures(&out, package)
 }
 
 fn veil_name(model: &str) -> Option<&str> {
@@ -878,16 +922,16 @@ fn mutants(c: &Change) -> Verdict {
     }
     fs::write(&diff, text).map_err(|e| e.to_string())?;
     let changed = c.packages()?;
+    let inputs = mutation::Inputs::prepare(c)?;
     if let [(dir, package)] = changed.as_slice() {
         let path = c.root.join(dir);
         if mutation::large_library(&path, &c.id) {
-            return mutation::staged(c, package, &diff, &output, ceiling);
+            return mutation::staged(c, &inputs, package, &diff, &output, ceiling);
         }
     }
     let packages: Vec<String> = changed.into_iter().map(|(_, p)| p).collect();
     let argv = mutants_argv(&packages, &diff, &output, ceiling);
-    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let out = c.exec("mutants", &c.root, 180 * MINUTE, &argv)?;
+    let out = inputs.run(c, "mutants", 180 * MINUTE, argv)?;
     match parse::number_before(&out.text, " caught") {
         Some(caught) if caught > 0 => succeeded(&out, "mutation testing")
             .map(|()| format!("{caught} mutants caught, none missed")),

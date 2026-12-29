@@ -1,6 +1,9 @@
 use super::{mutation_command, parse, succeeded, Change, Output, Verdict, MINUTE};
 use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 
+mod inputs;
+pub(super) use inputs::Inputs;
+
 type Names = BTreeSet<String>;
 
 pub(super) fn large_library(package: &Path, id: &str) -> bool {
@@ -100,6 +103,7 @@ fn exact(name: &str) -> String {
 
 pub(super) fn staged(
     c: &Change,
+    inputs: &Inputs,
     package: &str,
     diff: &str,
     output: &str,
@@ -117,8 +121,7 @@ pub(super) fn staged(
         if remaining == 0 {
             return Err("mutation gate exhausted its 180 minute limit".to_owned());
         }
-        let argv: Vec<_> = args.iter().map(String::as_str).collect();
-        c.exec(log, &c.root, remaining, &argv)
+        inputs.run(c, log, remaining, args)
     };
     let mut listing = mutation_command(&packages, diff, &root, 1, None);
     listing.push("--list".to_owned());
