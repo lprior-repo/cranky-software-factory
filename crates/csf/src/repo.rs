@@ -427,6 +427,21 @@ const PRODUCT: [&str; 6] = [
     "Cargo.",
 ];
 
+fn check_file_cap(c: &Change) -> Verdict {
+    let cap = match c.profile {
+        Profile::Streamlined => 10,
+        Profile::Remap => 6,
+        Profile::Full => return Ok("full profile: no per-repair file cap".to_owned()),
+    };
+    let changed = c.files.len() + c.removed.len();
+    if changed > cap {
+        return Err(format!(
+            "{changed} files changed, over the per-repair cap of {cap}: split the repair into smaller, independent fixes"
+        ));
+    }
+    Ok("within the per-repair file cap".to_owned())
+}
+
 fn scope(c: &Change) -> Verdict {
     if c.profile == Profile::Remap {
         remap::scope(c)?;
@@ -455,7 +470,8 @@ fn scope(c: &Change) -> Verdict {
     let problems = outside
         .chain(lost.map(|f| format!("{f}: a proof or test was deleted")))
         .collect();
-    none(problems, &format!("{} files changed", c.files.len()))
+    let verdict = none(problems, &format!("{} files changed", c.files.len()));
+    verdict.and_then(|_| check_file_cap(c))
 }
 
 fn shortcuts(c: &Change) -> Verdict {
@@ -1245,6 +1261,41 @@ mod tests {
             removed: Vec::new(),
             added: Vec::new(),
         }
+    }
+
+    #[test]
+    fn per_repair_file_cap_allows_ten_and_rejects_more() {
+        let mut ten = change(
+            "aiw",
+            &[
+                "crates/a.rs",
+                "crates/b.rs",
+                "crates/c.rs",
+                "crates/d.rs",
+                "crates/e.rs",
+                "crates/f.rs",
+                "crates/g.rs",
+                "crates/h.rs",
+                "crates/i.rs",
+                "crates/j.rs",
+            ],
+        );
+        ten.profile = Profile::Streamlined;
+        assert!(check_file_cap(&ten).is_ok());
+        let mut eleven = change("aiw", &["crates/a.rs"]);
+        eleven.profile = Profile::Streamlined;
+        eleven.removed = (0..10).map(|n| format!("crates/removed{n}.rs")).collect();
+        let err = match check_file_cap(&eleven) {
+            Ok(_) => String::new(),
+            Err(why) => why,
+        };
+        assert!(err.contains("over the per-repair cap of 10"), "{err}");
+        let mut wide_full = change("aiw", &["crates/a.rs"]);
+        wide_full.removed = (0..20).map(|n| format!("crates/removed{n}.rs")).collect();
+        assert!(
+            check_file_cap(&wide_full).is_ok(),
+            "full profile is exempt from the per-repair cap"
+        );
     }
 
     #[test]
